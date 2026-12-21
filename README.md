@@ -5,8 +5,9 @@ Copies notes, folders and the files they embed from this vault into one or more 
 ## How to use
 
 1. Under Settings → Vault Transfer (local), add your target vaults with **+**. The list offers every vault Obsidian knows on this computer, or you can paste a path.
-2. Right-click a note, a folder or a multi-selection and choose **Transfer to other vaults…**, or run **Transfer current note to other vaults** from the command palette.
-3. Tick the vaults to send to. The choice is remembered; with only one target vault there is no question.
+2. Right-click a note, a folder or a multi-selection and choose **Transfer to other vaults…**, click the ribbon icon, or run **Transfer current note to other vaults** from the command palette.
+3. Tick the vaults to send to. The choice is remembered.
+4. Optionally turn on **Preview before transfer** on the same screen: you then see every destination, attachment and conflict per vault, and nothing is written until you confirm. The toggle remembers its last state.
 
 ### Where a copy goes
 

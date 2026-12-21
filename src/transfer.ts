@@ -1,3 +1,4 @@
+import { existsSync } from 'fs';
 import { access, copyFile, mkdir, writeFile } from 'fs/promises';
 import { posix as path } from 'path';
 import { App, Editor, FileSystemAdapter, parseYaml, stringifyYaml, TAbstractFile, TFile, TFolder } from 'obsidian';
@@ -19,6 +20,8 @@ export interface TransferRequest {
 	editor?: Editor | null;
 	/** A folder the user already picked, used for every target instead of looking one up. */
 	fixedFolder?: string;
+	/** Shown the plan before anything is written; resolving false cancels the transfer. */
+	confirm?: (plan: PlannedCopy[]) => Promise<boolean>;
 	/** Today's date for the "transferred" property; a parameter so tests stay stable. */
 	today?: string;
 }
@@ -27,6 +30,21 @@ interface Copy {
 	target: TargetVault;
 	pathInVault: string;
 	outcome: TransferOutcome;
+}
+
+export interface PlannedAttachment {
+	file: TFile;
+	pathInVault: string;
+	exists: boolean;
+}
+
+/** One file going to one target; `pathInVault` is null when the user skipped that vault. */
+export interface PlannedCopy {
+	file: TFile;
+	target: TargetVault;
+	pathInVault: string | null;
+	exists: boolean;
+	attachments: PlannedAttachment[];
 }
 
 async function exists(filePath: string): Promise<boolean> {
@@ -65,10 +83,7 @@ async function resolveFolder(request: TransferRequest, target: TargetVault, item
 	const matched = matchFolder(target.path, parentDir(item));
 	if (matched !== null) return matched;
 	const fallback = normalizeFolder(target.defaultFolder);
-	if (fallback !== '') {
-		await mkdir(path.join(target.path, fallback), { recursive: true });
-		return fallback;
-	}
+	if (fallback !== '') return fallback;
 	// Several selected files from one folder share a single question per target.
 	const key = `${target.path}\n${parentDir(item)}`;
 	if (!answers.has(key)) answers.set(key, await request.askFolder(target, item));
@@ -104,25 +119,25 @@ export function prepareCopy(content: string, sourceVault: string, sourcePath: st
 	return `---\n${stringifyYaml(frontmatter)}---\n${body}`;
 }
 
-async function copyAttachments(app: App, adapter: FileSystemAdapter, file: TFile, target: TargetVault, noteDir: string, overwrite: boolean) {
+/** Files a note embeds or links to (not other notes), placed per the target's attachment setting. */
+function planAttachments(app: App, file: TFile, target: TargetVault, noteDir: string): PlannedAttachment[] {
+	if (file.extension !== 'md') return [];
 	const cache = app.metadataCache.getFileCache(file);
 	const links = [...(cache?.embeds ?? []), ...(cache?.links ?? []), ...(cache?.frontmatterLinks ?? [])];
 	const folder = attachmentFolderFor(readAttachmentSetting(target.path, app.vault.configDir), noteDir);
-	const seen = new Set<string>();
-
+	const planned = new Map<string, PlannedAttachment>();
 	for (const link of links) {
 		const attachment = app.metadataCache.getFirstLinkpathDest(link.link.replace(/#.*/, ''), file.path);
-		if (!attachment || attachment.extension === 'md' || seen.has(attachment.path)) continue;
-		seen.add(attachment.path);
-
-		const destination = path.join(target.path, folder, attachment.name);
-		if (!overwrite && (await exists(destination))) continue;
-		await mkdir(path.dirname(destination), { recursive: true });
-		await copyFile(adapter.getFullPath(attachment.path), destination);
+		if (!attachment || attachment.extension === 'md' || planned.has(attachment.path)) continue;
+		const pathInVault = path.join(folder, attachment.name);
+		planned.set(attachment.path, { file: attachment, pathInVault, exists: existsSync(path.join(target.path, pathInVault)) });
 	}
+	return [...planned.values()];
 }
 
-async function copyToTarget(app: App, adapter: FileSystemAdapter, file: TFile, target: TargetVault, pathInVault: string, request: TransferRequest): Promise<TransferOutcome> {
+async function copyToTarget(app: App, adapter: FileSystemAdapter, planned: PlannedCopy, request: TransferRequest): Promise<TransferOutcome> {
+	const { file, target, pathInVault } = planned;
+	if (pathInVault === null) return 'skipped';
 	const outputPath = path.join(target.path, pathInVault);
 	try {
 		if ((await exists(outputPath)) && !request.settings.overwrite) return 'skipped';
@@ -131,7 +146,12 @@ async function copyToTarget(app: App, adapter: FileSystemAdapter, file: TFile, t
 			const content = await app.vault.read(file);
 			const today = request.today ?? new Date().toISOString().slice(0, 10);
 			await writeFile(outputPath, prepareCopy(content, app.vault.getName(), file.path, request.settings, today), 'utf8');
-			await copyAttachments(app, adapter, file, target, path.dirname(pathInVault).replace(/^\.$/, ''), request.settings.overwrite);
+			for (const attachment of planned.attachments) {
+				const destination = path.join(target.path, attachment.pathInVault);
+				if (!request.settings.overwrite && (await exists(destination))) continue;
+				await mkdir(path.dirname(destination), { recursive: true });
+				await copyFile(adapter.getFullPath(attachment.file.path), destination);
+			}
 		} else {
 			await copyFile(adapter.getFullPath(file.path), outputPath);
 		}
@@ -175,6 +195,30 @@ async function finishOriginal(app: App, file: TFile, copies: Copy[], request: Tr
 	if (tag !== '') await assignTag(app, file, tag);
 }
 
+/** Decides every destination (asking where needed) without writing anything. */
+export async function planTransfer(app: App, request: TransferRequest): Promise<PlannedCopy[]> {
+	const plan: PlannedCopy[] = [];
+	const answers = new Map<string, string | null>();
+	for (const target of request.targets) {
+		for (const item of request.items) {
+			const folder = await resolveFolder(request, target, item, answers);
+			const files = item instanceof TFolder ? listFiles(item) : item instanceof TFile ? [item] : [];
+			for (const file of files) {
+				const relative = item instanceof TFolder ? path.join(item.name, file.path.slice(item.path.length + 1)) : file.name;
+				const pathInVault = folder === null ? null : path.join(folder, relative);
+				plan.push({
+					file,
+					target,
+					pathInVault,
+					exists: pathInVault !== null && existsSync(path.join(target.path, pathInVault)),
+					attachments: pathInVault === null ? [] : planAttachments(app, file, target, path.dirname(pathInVault).replace(/^\.$/, '')),
+				});
+			}
+		}
+	}
+	return plan;
+}
+
 /**
  * Copies files and folders into every chosen target, then handles the originals. A folder keeps its
  * subfolders, and an original is only deleted or replaced when all targets got a copy.
@@ -191,25 +235,18 @@ export async function transfer(app: App, request: TransferRequest): Promise<void
 		return;
 	}
 
+	const plan = await planTransfer(app, request);
+	if (request.confirm && !(await request.confirm(plan))) return;
+
 	const copies = new Map<TFile, Copy[]>();
-	const counts = new Map<TargetVault, Record<TransferOutcome, number>>();
-	const answers = new Map<string, string | null>();
+	const counts = new Map<TargetVault, Record<TransferOutcome, number>>(request.targets.map((target) => [target, { copied: 0, skipped: 0, failed: 0 }]));
 	const progress = showNotice('Transferring…');
 
-	for (const target of request.targets) {
-		const count = { copied: 0, skipped: 0, failed: 0 };
-		counts.set(target, count);
-		for (const item of request.items) {
-			const folder = await resolveFolder(request, target, item, answers);
-			const files = item instanceof TFolder ? listFiles(item) : item instanceof TFile ? [item] : [];
-			for (const file of files) {
-				const relative = item instanceof TFolder ? path.join(item.name, file.path.slice(item.path.length + 1)) : file.name;
-				const pathInVault = folder === null ? '' : path.join(folder, relative);
-				const outcome = folder === null ? 'skipped' : await copyToTarget(app, adapter, file, target, pathInVault, request);
-				count[outcome]++;
-				copies.set(file, [...(copies.get(file) ?? []), { target, pathInVault, outcome }]);
-			}
-		}
+	for (const planned of plan) {
+		const outcome = await copyToTarget(app, adapter, planned, request);
+		const count = counts.get(planned.target);
+		if (count) count[outcome]++;
+		copies.set(planned.file, [...(copies.get(planned.file) ?? []), { target: planned.target, pathInVault: planned.pathInVault ?? '', outcome }]);
 	}
 
 	for (const item of request.items) {

@@ -22,6 +22,8 @@ export interface VaultTransferSettings {
 	tagToAssign: string;
 	addSourceInfo: boolean;
 	overwrite: boolean; //if set to false => skip file if it already exists
+	/** Last state of the transfer screen's preview toggle. */
+	preview: boolean;
 }
 
 export const DEFAULT_SETTINGS: VaultTransferSettings = {
@@ -32,6 +34,7 @@ export const DEFAULT_SETTINGS: VaultTransferSettings = {
 	tagToAssign: '',
 	addSourceInfo: true,
 	overwrite: false,
+	preview: false,
 };
 
 /** Settings saved by 1.3.0 had one output vault and folder; carry them over as the first target. */

@@ -1,5 +1,6 @@
 import { FileSystemAdapter, Plugin } from 'obsidian';
-import { addCommands, addMenuCommands } from './commands';
+import { addCommands, addMenuCommands, transferItems } from './commands';
+import { showNotice } from './utils';
 import { migrateSettings, SettingTab, unixNormalizePath, VaultTransferSettings } from './settings';
 
 export default class VaultTransferPlugin extends Plugin {
@@ -10,6 +11,12 @@ export default class VaultTransferPlugin extends Plugin {
 
 		addCommands(this);
 		addMenuCommands(this);
+
+		this.addRibbonIcon('folder-output', 'Transfer current note to other vaults', () => {
+			const file = this.app.workspace.getActiveFile();
+			if (file) void transferItems(this, [file], this.app.workspace.activeEditor?.editor);
+			else showNotice('Open a note to transfer it.');
+		});
 
 		this.addSettingTab(new SettingTab(this.app, this));
 	}
