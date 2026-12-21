@@ -1,6 +1,7 @@
 import { App, FuzzySuggestModal, Modal, Setting, TAbstractFile } from 'obsidian';
 import { normalizeFolder, TargetVault, targetName, VaultTransferSettings } from './settings';
 import type { PlannedCopy } from './transfer';
+import { describePluginCopy, InstalledPlugin, PluginCopy } from './plugins';
 import { listVaultFolders } from './vaults';
 
 /**
@@ -273,5 +274,145 @@ export class PreviewModal extends PromiseModal<boolean> {
 			this.settle(true);
 			this.close();
 		});
+	}
+}
+
+/** Chooses plugins and vaults, then shows per vault what each copy does, before anything is written. */
+export class PluginCopyModal extends PromiseModal<PluginCopy[]> {
+	private chosenPlugins: Set<string>;
+	private chosenTargets: Set<string>;
+	private filter = '';
+
+	constructor(
+		app: App,
+		private settings: VaultTransferSettings,
+		private plugins: InstalledPlugin[],
+		private plan: (plugins: InstalledPlugin[], targets: TargetVault[]) => PluginCopy[],
+	) {
+		super(app);
+		const ids = new Set(plugins.map((plugin) => plugin.id));
+		const paths = new Set(settings.targets.map((target) => target.path));
+		this.chosenPlugins = new Set(settings.lastPlugins.filter((id) => ids.has(id)));
+		this.chosenTargets = new Set(settings.targets.length === 1 ? [...paths] : settings.lastSelected.filter((selected) => paths.has(selected)));
+	}
+
+	onOpen() {
+		this.modalEl.addClass('vault-transfer-picker', 'vault-transfer-plugins');
+		this.showChoice();
+	}
+
+	private showChoice() {
+		const { contentEl, settings } = this;
+		contentEl.empty();
+		this.setTitle('Copy plugins to other vaults');
+		contentEl.createEl('p', {
+			text: 'Only the plugin files are copied. Settings and data (data.json) stay in this vault, and nothing is turned on or off in the target.',
+			cls: 'vault-transfer-hint',
+		});
+
+		let next: { setDisabled: (disabled: boolean) => unknown } | null = null;
+		const refresh = () => next?.setDisabled(this.chosenPlugins.size === 0 || this.chosenTargets.size === 0);
+
+		new Setting(contentEl).setName('Plugins').setHeading().addSearch((search) =>
+			search.setPlaceholder('Filter').setValue(this.filter).onChange((value) => {
+				this.filter = value.toLowerCase();
+				renderPlugins();
+			}),
+		);
+		const pluginList = contentEl.createDiv({ cls: 'vault-transfer-targets vault-transfer-scroll' });
+		const renderPlugins = () => {
+			pluginList.empty();
+			const shown = this.plugins.filter((plugin) => plugin.name.toLowerCase().includes(this.filter) || plugin.id.includes(this.filter));
+			if (shown.length === 0) pluginList.createEl('p', { text: this.plugins.length === 0 ? 'No community plugins installed in this vault.' : 'No plugin matches.', cls: 'vault-transfer-hint' });
+			for (const plugin of shown) {
+				new Setting(pluginList)
+					.setName(plugin.name)
+					.setDesc(`${plugin.id} · ${plugin.version}`)
+					.addToggle((toggle) =>
+						toggle.setValue(this.chosenPlugins.has(plugin.id)).onChange((value) => {
+							if (value) this.chosenPlugins.add(plugin.id);
+							else this.chosenPlugins.delete(plugin.id);
+							refresh();
+						}),
+					);
+			}
+		};
+		renderPlugins();
+
+		new Setting(contentEl).setName('Target vaults').setHeading();
+		const targetList = contentEl.createDiv({ cls: 'vault-transfer-targets' });
+		for (const target of settings.targets) {
+			new Setting(targetList)
+				.setName(targetName(target))
+				.setDesc(target.path)
+				.addToggle((toggle) =>
+					toggle.setValue(this.chosenTargets.has(target.path)).onChange((value) => {
+						if (value) this.chosenTargets.add(target.path);
+						else this.chosenTargets.delete(target.path);
+						refresh();
+					}),
+				);
+		}
+
+		new Setting(contentEl)
+			.setClass('vault-transfer-buttons')
+			.addButton((button) => button.setButtonText('Cancel').onClick(() => this.close()))
+			.addButton((button) => {
+				next = button;
+				button.setButtonText('Review').setCta().onClick(() => this.showReview());
+			});
+		refresh();
+	}
+
+	private showReview() {
+		const { contentEl, settings } = this;
+		settings.lastPlugins = [...this.chosenPlugins];
+		const plan = this.plan(
+			this.plugins.filter((plugin) => this.chosenPlugins.has(plugin.id)),
+			settings.targets.filter((target) => this.chosenTargets.has(target.path)),
+		);
+		// New installs and upgrades are what the user asked for; same or newer versions need an explicit yes.
+		const selected = new Set(plan.filter((copy) => copy.status === 'new' || copy.status === 'upgrade'));
+
+		contentEl.empty();
+		this.setTitle('Review plugin copies');
+		const body = contentEl.createDiv({ cls: 'vault-transfer-preview-body' });
+		let confirm: { setDisabled: (disabled: boolean) => unknown } | null = null;
+		const refresh = () => confirm?.setDisabled(selected.size === 0);
+
+		for (const target of [...new Set(plan.map((copy) => copy.target))]) {
+			const section = body.createDiv({ cls: 'vault-transfer-preview-vault' });
+			section.createDiv({ cls: 'vault-transfer-preview-header' }).createSpan({ text: targetName(target), cls: 'vault-transfer-preview-name' });
+			for (const copy of plan.filter((entry) => entry.target === target)) {
+				new Setting(section)
+					.setName(copy.plugin.name)
+					.setDesc(describePluginCopy(copy))
+					.setClass(`vault-transfer-plugin-${copy.status}`)
+					.addToggle((toggle) =>
+						toggle.setValue(selected.has(copy)).onChange((value) => {
+							if (value) selected.add(copy);
+							else selected.delete(copy);
+							refresh();
+						}),
+					);
+			}
+		}
+
+		contentEl.createEl('p', {
+			text: 'If a target vault is open in another window, reload it to load the copied plugins.',
+			cls: 'vault-transfer-hint',
+		});
+
+		new Setting(contentEl)
+			.setClass('vault-transfer-buttons')
+			.addButton((button) => button.setButtonText('Back').onClick(() => this.showChoice()))
+			.addButton((button) => {
+				confirm = button;
+				button.setButtonText('Copy plugins').setCta().onClick(() => {
+					this.settle(plan.filter((copy) => selected.has(copy)));
+					this.close();
+				});
+			});
+		refresh();
 	}
 }
