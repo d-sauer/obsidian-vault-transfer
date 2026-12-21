@@ -1,14 +1,13 @@
-import VaultTransferPlugin from 'main';
 import { App, PluginSettingTab, Setting, normalizePath } from 'obsidian';
+import type VaultTransferPlugin from './main';
 
 export interface VaultTransferSettings {
 	rootDirectory: string;
     outputVault: string;
     outputFolder: string;
     createLink: boolean;
-    deleteOriginal: boolean; //only relevant if createLink is false
+    deleteOriginal: boolean; //takes precedence over createLink and tagToAssign
   	tagToAssign: string; //only relevant deleteOriginal is false
-    moveToSystemTrash: boolean; //only relevant if deleteOriginal is true
     overwrite: boolean; //if set to false => skip file if it already exists
     recreateTree: boolean; //if set to true => recreate the folder structure in the new vault
     removePath: string[]; //allow to remove parts of the path, separate in the settings by space/comma
@@ -21,7 +20,6 @@ export const DEFAULT_SETTINGS: VaultTransferSettings = {
     createLink: true,
     deleteOriginal: false,
   	tagToAssign:"",
-    moveToSystemTrash: false,
     overwrite: false,
     recreateTree: false,
     removePath: []
@@ -117,7 +115,7 @@ export class SettingTab extends PluginSettingTab {
 
         new Setting(containerEl)
             .setName('Delete original')
-            .setDesc('If set to true, the original file will be deleted.')
+            .setDesc('Delete the original after it was copied, following your "Deleted files" preference. A folder is only deleted when every file in it was copied.')
             .addToggle(toggle => toggle
                 .setValue(this.plugin.settings.deleteOriginal)
                 .onChange(async (value) => {
@@ -127,23 +125,10 @@ export class SettingTab extends PluginSettingTab {
                 })
             );
 
-        if (this.plugin.settings.deleteOriginal) {
-            new Setting(containerEl)
-                .setName('Move to system trash')
-                .setDesc('If set to true, the original file will be moved to the system trash. Otherwise, it will be moved to the vault trash.')
-                .addToggle(toggle => toggle
-                    .setValue(this.plugin.settings.moveToSystemTrash)
-                    .onChange(async (value) => {
-                        this.plugin.settings.moveToSystemTrash = value;
-                        await this.plugin.saveSettings();
-                    })
-                );
-        }
-
         if (!this.plugin.settings.deleteOriginal) {
             new Setting(containerEl)
                 .setName('Create link')
-                .setDesc('Add a link to the new file in the new vault to the current note. If set to false, the file will be left unchanged.')
+                .setDesc('Replace the contents of a transferred note with a link to its copy in the other vault. If off, the note is left unchanged. Other files are never replaced.')
                 .addToggle(toggle => toggle
                     .setValue(this.plugin.settings.createLink)
                     .onChange(async (value) => {
@@ -155,7 +140,7 @@ export class SettingTab extends PluginSettingTab {
         }
 
 	    if (!this.plugin.settings.deleteOriginal) {
-	      new Setting(containerEl).setName("Tag to Assign").setDesc(
+	      new Setting(containerEl).setName("Tag to assign").setDesc(
 	        "Add a tag to be assigned automatically to the original note after transfer (without `#`)"
 	      ).addText(
 	        (tag) => tag.setPlaceholder("Transferred").setValue(this.plugin.settings.tagToAssign).onChange(async (value) => {

@@ -13,7 +13,7 @@ Transfers the contents of the selected note to another vault, then links to it f
 
 ![vault-transfer](https://user-images.githubusercontent.com/92801558/212498180-34ed6ddf-9800-4904-b5a8-209be067e992.gif)
 
-It is also possible to transfer multiple notes at once. In this case, the plugin will create a folder with the same name as the original folder, and transfer the notes inside it.
+It is also possible to transfer a whole folder. The plugin creates a folder with the same name in the target and keeps its subfolders. When "Delete original" is on, the original folder is only deleted if every file in it was copied, and a summary shows how many files were copied, skipped or failed.
 
 You can also use the file-menu to transfer the folder or note, and you can also send to a specific folder in the target vault, or create a new folder in the target vault, and then transfer the note to it.
 
@@ -27,8 +27,19 @@ Inserts a link to the current note in the other vault, without transferring the 
 
 If the "Root directory of vaults" setting is configured, this command will allow you to pick any vault within that root to transfer to.
 
+## Install locally
+
+This fork uses the plugin id `vault-transfer-local`, so Obsidian's community plugin updater never replaces it with the original `vault-transfer`. Settings from the original plugin are not picked up automatically: copy `data.json` from `.obsidian/plugins/vault-transfer/` if you want them.
+
+1. `npm install`
+2. `npm run build` (or `npm run dev` to rebuild on every change)
+3. Copy or symlink `main.js` and `manifest.json` into `<your vault>/.obsidian/plugins/vault-transfer-local/`.
+4. Enable "Vault Transfer (local)" under Settings → Community plugins.
+
+`npm run lint` runs Obsidian's official plugin lint rules.
+
 ## Current Limitations
 
 -   This plugin only works on desktop.
--   A transfer can only be fired from a Markdown file. Other file types can be transferred alongside a markdown file when linked to, but cannot yet be transferred on their own.
+-   Commands work on the open note. Other file types can be transferred from the file menu; they are copied but never replaced with a link.
 -   You need to input the full file path of the target vault in order to transfer, so you may run into problems if you are attempting to use this plugin from multiple devices.
