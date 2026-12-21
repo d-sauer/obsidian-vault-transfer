@@ -30,6 +30,12 @@ A folder keeps its subfolders. Images and other files a note embeds or links to 
 - **Add source properties**: copies get `source_vault`, `source_path` and `transferred` properties.
 - **Overwrite existing files**: if off, existing files in a target are skipped and reported, and the original is left unchanged.
 
+### Copy plugins to other vaults
+
+Run **Copy plugins to other vaults** from the command palette, tick plugins and vaults, then review what happens in each vault: a new install, an upgrade (old → new version), the same version, or a newer version already there. New installs and upgrades are ticked; the others only copy if you tick them.
+
+Only `main.js`, `manifest.json` and `styles.css` are copied. A plugin's settings and data (`data.json`) never leave this vault, and the target's list of enabled plugins is not touched: a new plugin arrives turned off, and an upgraded one stays on or off as it was. A vault that is open in another window loads the copied plugins after a reload.
+
 **Insert link to current note in other vaults** inserts links without copying, for notes that already exist in the other vaults.
 
 ## Install locally

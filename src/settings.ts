@@ -22,6 +22,8 @@ export interface VaultTransferSettings {
 	tagToAssign: string;
 	addSourceInfo: boolean;
 	overwrite: boolean; //if set to false => skip file if it already exists
+	/** Plugin ids ticked last time in "Copy plugins to other vaults". */
+	lastPlugins: string[];
 	/** Last state of the transfer screen's preview toggle. */
 	preview: boolean;
 }
@@ -35,6 +37,7 @@ export const DEFAULT_SETTINGS: VaultTransferSettings = {
 	addSourceInfo: true,
 	overwrite: false,
 	preview: false,
+	lastPlugins: [],
 };
 
 /** Settings saved by 1.3.0 had one output vault and folder; carry them over as the first target. */

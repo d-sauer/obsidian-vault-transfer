@@ -1,7 +1,8 @@
 import { Editor, Menu, TAbstractFile, TFile, TFolder } from 'obsidian';
 import type VaultTransferPlugin from './main';
-import { FolderPromptModal, PreviewModal, TargetChoiceModal, TargetPickerModal } from './modals';
-import { TargetVault } from './settings';
+import { FolderPromptModal, PluginCopyModal, PreviewModal, TargetChoiceModal, TargetPickerModal } from './modals';
+import { copyPlugin, listInstalledPlugins, planPluginCopies } from './plugins';
+import { TargetVault, targetName } from './settings';
 import { insertLinks, PlannedCopy, transfer } from './transfer';
 import { showNotice } from './utils';
 
@@ -58,7 +59,31 @@ async function transferToFolder(plugin: VaultTransferPlugin, items: TAbstractFil
 	});
 }
 
+async function copyPlugins(plugin: VaultTransferPlugin) {
+	if (!requireTargets(plugin)) return;
+	const configDir = plugin.app.vault.configDir;
+	const installed = listInstalledPlugins(plugin.currentVaultPath(), configDir);
+	const chosen = await new PluginCopyModal(plugin.app, plugin.settings, installed, (plugins, targets) => planPluginCopies(plugins, targets, configDir)).ask();
+	await plugin.saveSettings();
+	if (!chosen || chosen.length === 0) return;
+
+	const lines: string[] = [];
+	for (const target of [...new Set(chosen.map((copy) => copy.target))]) {
+		const copies = chosen.filter((copy) => copy.target === target);
+		let copied = 0;
+		for (const copy of copies) if ((await copyPlugin(copy)) === 'copied') copied++;
+		lines.push(`${targetName(target)}: ${copied} of ${copies.length} plugins copied`);
+	}
+	showNotice(lines.join('\n'));
+}
+
 export function addCommands(plugin: VaultTransferPlugin) {
+	plugin.addCommand({
+		id: 'copy-plugins-to-vaults',
+		name: 'Copy plugins to other vaults',
+		callback: () => void copyPlugins(plugin),
+	});
+
 	plugin.addCommand({
 		id: 'transfer-note-to-vault',
 		name: 'Transfer current note to other vaults',
