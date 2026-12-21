@@ -5,9 +5,11 @@ Copies notes, folders and the files they embed from this vault into one or more 
 ## How to use
 
 1. Under Settings → Vault Transfer (local), add your target vaults with **+**. The list offers every vault Obsidian knows on this computer, or you can paste a path.
-2. Right-click a note, a folder or a multi-selection and choose **Transfer to other vaults…**, click the ribbon icon, or run **Transfer current note to other vaults** from the command palette.
-3. Tick the vaults to send to. The choice is remembered.
-4. Optionally turn on **Preview before transfer** on the same screen: you then see every destination, attachment and conflict per vault, and nothing is written until you confirm. The toggle remembers its last state.
+2. Right-click a note, a folder or a multi-selection and choose **Copy or move to other vaults…**, click the ribbon icon, or run **Copy or move current note to other vaults** from the command palette.
+3. Tick the vaults to send to, then press **Copy** or **Move**. The vaults and the last action are remembered.
+   - Keyboard: ↑/↓ move between rows, Space toggles, Enter runs the highlighted button (the action you used last), C copies and M moves, Esc cancels.
+   - **Copy** leaves the original in place (tagged, if you set a tag). **Move** handles the original as set in **When moving**, once every chosen vault has its copy.
+4. Optionally turn on **Preview before transfer** on the same screen: you then see every destination, attachment and conflict per vault, plus whether it is a copy or a move, and nothing is written until you confirm with the same button (Enter works there too). The toggle remembers its last state.
 
 ### Where a copy goes
 
@@ -17,16 +19,15 @@ For each target vault, in this order:
 2. **The vault's default folder**, set per target in settings (created if missing).
 3. **Ask.** You pick a folder (the vault root is first) or type a name to create one. Escape skips that vault.
 
-**Transfer to a folder in another vault…** skips all of this and uses the folder you pick.
+**Copy or move to a folder in another vault…** skips all of this and uses the folder you pick; its preview always shows, with Copy and Move buttons.
 
 A folder keeps its subfolders. Images and other files a note embeds or links to go where the target vault's own "Default location for new attachments" setting says (for example `_System`).
 
 ### Settings
 
 - **Target vaults**: each with an optional default folder.
-- **Delete original**: moves the original to the trash once every chosen vault has a copy, following your "Deleted files" preference. A folder is only deleted when every file in it was copied everywhere.
-- **Replace with link** (when not deleting): replaces the original note with `obsidian://open` links to its copies, one per vault.
-- **Tag to assign** (when not deleting): added to the original's `tags` property and kept out of the copies.
+- **When moving**: either replace the original note with `obsidian://open` links to its copies (one per vault), or move the original to the trash, following your "Deleted files" preference. A folder is only trashed when every file in it was copied everywhere. Images and other non-note files stay in place when replacing with links.
+- **Tag to assign**: added to the `tags` property of originals that stay in this vault (after Copy, or Move with links) and kept out of the copies.
 - **Add source properties**: copies get `source_vault`, `source_path` and `transferred` properties.
 - **Overwrite existing files**: if off, existing files in a target are skipped and reported, and the original is left unchanged.
 

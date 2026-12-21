@@ -2,7 +2,7 @@ import { existsSync } from 'fs';
 import { access, copyFile, mkdir, writeFile } from 'fs/promises';
 import { posix as path } from 'path';
 import { App, Editor, FileSystemAdapter, parseYaml, stringifyYaml, TAbstractFile, TFile, TFolder } from 'obsidian';
-import { normalizeFolder, TargetVault, targetName, VaultTransferSettings } from './settings';
+import { normalizeFolder, TargetVault, targetName, TransferAction, VaultTransferSettings } from './settings';
 import { buildVaultLink, normalizeTags, showNotice } from './utils';
 import { attachmentFolderFor, isDirectory, matchFolder, readAttachmentSetting } from './vaults';
 
@@ -20,8 +20,10 @@ export interface TransferRequest {
 	editor?: Editor | null;
 	/** A folder the user already picked, used for every target instead of looking one up. */
 	fixedFolder?: string;
-	/** Shown the plan before anything is written; resolving false cancels the transfer. */
-	confirm?: (plan: PlannedCopy[]) => Promise<boolean>;
+	/** Copy leaves the original; Move links or trashes it, per settings.moveAction. Null: ask during confirm. */
+	action: TransferAction | null;
+	/** Shown the plan before anything is written; resolves to the action to run, or null to cancel. */
+	confirm?: (plan: PlannedCopy[], action: TransferAction | null) => Promise<TransferAction | null>;
 	/** Today's date for the "transferred" property; a parameter so tests stay stable. */
 	today?: string;
 }
@@ -178,15 +180,15 @@ function linkText(file: TFile, copies: Copy[]): string {
 }
 
 /** Deletes, links or tags the original once every target has its copy; otherwise leaves it untouched. */
-async function finishOriginal(app: App, file: TFile, copies: Copy[], request: TransferRequest, deleteFile: boolean) {
+async function finishOriginal(app: App, file: TFile, copies: Copy[], request: TransferRequest, action: TransferAction, deleteFile: boolean) {
 	const { settings } = request;
 	if (!copies.every((copy) => copy.outcome === 'copied')) return;
-	if (settings.deleteOriginal) {
+	if (action === 'move' && settings.moveAction === 'trash') {
 		if (deleteFile) await app.fileManager.trashFile(file);
 		return;
 	}
 	if (file.extension !== 'md') return;
-	if (settings.createLink) {
+	if (action === 'move') {
 		const link = linkText(file, copies);
 		if (request.editor && app.workspace.getActiveFile() === file) request.editor.setValue(link);
 		else await app.vault.modify(file, link);
@@ -236,7 +238,9 @@ export async function transfer(app: App, request: TransferRequest): Promise<void
 	}
 
 	const plan = await planTransfer(app, request);
-	if (request.confirm && !(await request.confirm(plan))) return;
+	const action = request.confirm ? await request.confirm(plan, request.action) : request.action;
+	if (action === null) return;
+	const trashing = action === 'move' && request.settings.moveAction === 'trash';
 
 	const copies = new Map<TFile, Copy[]>();
 	const counts = new Map<TargetVault, Record<TransferOutcome, number>>(request.targets.map((target) => [target, { copied: 0, skipped: 0, failed: 0 }]));
@@ -252,11 +256,11 @@ export async function transfer(app: App, request: TransferRequest): Promise<void
 	for (const item of request.items) {
 		if (item instanceof TFolder) {
 			const files = listFiles(item);
-			for (const file of files) await finishOriginal(app, file, copies.get(file) ?? [], request, false);
+			for (const file of files) await finishOriginal(app, file, copies.get(file) ?? [], request, action, false);
 			const complete = files.every((file) => (copies.get(file) ?? []).every((copy) => copy.outcome === 'copied'));
-			if (request.settings.deleteOriginal && complete) await app.fileManager.trashFile(item);
+			if (trashing && complete) await app.fileManager.trashFile(item);
 		} else if (item instanceof TFile) {
-			await finishOriginal(app, item, copies.get(item) ?? [], request, true);
+			await finishOriginal(app, item, copies.get(item) ?? [], request, action, true);
 		}
 	}
 
@@ -267,7 +271,7 @@ export async function transfer(app: App, request: TransferRequest): Promise<void
 		return `${targetName(target)}: ${count.copied} copied${extra.length > 0 ? `, ${extra.join(', ')}` : ''}`;
 	});
 	const incomplete = [...copies.values()].some((list) => list.some((copy) => copy.outcome !== 'copied'));
-	if (incomplete && (request.settings.deleteOriginal || request.settings.createLink)) {
+	if (incomplete && action === 'move') {
 		lines.push('Originals of files not copied everywhere were left unchanged.');
 	}
 	showNotice(lines.join('\n'));

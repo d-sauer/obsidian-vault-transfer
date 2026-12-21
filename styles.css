@@ -1,8 +1,22 @@
 .vault-transfer-picker .vault-transfer-targets {
 	border: 1px solid var(--background-modifier-border);
 	border-radius: var(--radius-m);
-	padding: 0 var(--size-4-3);
+	padding: var(--size-4-1);
 	margin-bottom: var(--size-4-3);
+}
+
+.vault-transfer-row {
+	padding: var(--size-4-2) var(--size-4-3);
+	border-radius: var(--radius-s);
+}
+
+.vault-transfer-targets .vault-transfer-row + .vault-transfer-row {
+	border-top: none;
+}
+
+.vault-transfer-row.is-focused {
+	background-color: var(--background-modifier-hover);
+	box-shadow: inset 2px 0 0 var(--interactive-accent);
 }
 
 .vault-transfer-picker .vault-transfer-targets .setting-item:first-child {
@@ -12,6 +26,23 @@
 .vault-transfer-hint {
 	color: var(--text-muted);
 	font-size: var(--font-ui-small);
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-1);
+	margin: var(--size-4-3) 0;
+}
+
+.vault-transfer-keys {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: var(--size-4-3);
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
+}
+
+.vault-transfer-keys kbd {
+	font-size: var(--font-ui-smaller);
 }
 
 .vault-transfer-buttons {

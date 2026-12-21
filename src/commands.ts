@@ -1,8 +1,8 @@
 import { Editor, Menu, TAbstractFile, TFile, TFolder } from 'obsidian';
 import type VaultTransferPlugin from './main';
-import { FolderPromptModal, PluginCopyModal, PreviewModal, TargetChoiceModal, TargetPickerModal } from './modals';
+import { FolderPromptModal, PluginCopyModal, PreviewModal, TargetChoice, TargetChoiceModal, TargetPickerModal } from './modals';
 import { copyPlugin, listInstalledPlugins, planPluginCopies } from './plugins';
-import { TargetVault, targetName } from './settings';
+import { TargetVault, targetName, TransferAction } from './settings';
 import { insertLinks, PlannedCopy, transfer } from './transfer';
 import { showNotice } from './utils';
 
@@ -14,34 +14,44 @@ function requireTargets(plugin: VaultTransferPlugin): TargetVault[] | null {
 	return plugin.settings.targets;
 }
 
-/** Asks which vaults to use, remembering the choice and the preview toggle for next time. */
-async function chooseTargets(plugin: VaultTransferPlugin, items: TAbstractFile[], purpose: 'transfer' | 'link' = 'transfer'): Promise<TargetVault[] | null> {
+/** Asks which vaults to use and whether to copy or move, remembering both and the preview toggle. */
+async function chooseTargets(plugin: VaultTransferPlugin, items: TAbstractFile[], purpose: 'transfer' | 'link' = 'transfer'): Promise<TargetChoice | null> {
 	if (!requireTargets(plugin)) return null;
 	const chosen = await new TargetPickerModal(plugin.app, plugin.settings, items, purpose).ask();
+	if (chosen && chosen.targets.length > 0) {
+		plugin.settings.lastSelected = chosen.targets.map((target) => target.path);
+		if (purpose === 'transfer') plugin.settings.lastAction = chosen.action;
+	}
 	await plugin.saveSettings();
-	if (!chosen || chosen.length === 0) return null;
-	plugin.settings.lastSelected = chosen.map((target) => target.path);
-	await plugin.saveSettings();
-	return chosen;
+	return chosen && chosen.targets.length > 0 ? chosen : null;
 }
 
-function previewIfWanted(plugin: VaultTransferPlugin) {
-	return plugin.settings.preview ? (plan: PlannedCopy[]) => new PreviewModal(plugin.app, plugin.settings, plan).ask().then((ok) => ok === true) : undefined;
+function preview(plugin: VaultTransferPlugin) {
+	return async (plan: PlannedCopy[], action: TransferAction | null) => {
+		const chosen = await new PreviewModal(plugin.app, plugin.settings, plan, action).ask();
+		if (chosen && action === null) {
+			plugin.settings.lastAction = chosen;
+			await plugin.saveSettings();
+		}
+		return chosen;
+	};
 }
 
 export async function transferItems(plugin: VaultTransferPlugin, items: TAbstractFile[], editor?: Editor) {
-	const targets = await chooseTargets(plugin, items);
-	if (!targets) return;
+	const chosen = await chooseTargets(plugin, items);
+	if (!chosen) return;
 	await transfer(plugin.app, {
 		items,
-		targets,
+		targets: chosen.targets,
+		action: chosen.action,
 		settings: plugin.settings,
 		editor,
-		confirm: previewIfWanted(plugin),
+		confirm: plugin.settings.preview ? preview(plugin) : undefined,
 		askFolder: (target, item) => new FolderPromptModal(plugin.app, target, item).ask(),
 	});
 }
 
+/** No checklist screen on this path, so the preview always shows and offers Copy and Move. */
 async function transferToFolder(plugin: VaultTransferPlugin, items: TAbstractFile[]) {
 	const targets = requireTargets(plugin);
 	if (!targets) return;
@@ -52,9 +62,10 @@ async function transferToFolder(plugin: VaultTransferPlugin, items: TAbstractFil
 	await transfer(plugin.app, {
 		items,
 		targets: [target],
+		action: null,
 		settings: plugin.settings,
 		fixedFolder: folder,
-		confirm: previewIfWanted(plugin),
+		confirm: preview(plugin),
 		askFolder: () => Promise.resolve(null),
 	});
 }
@@ -86,7 +97,7 @@ export function addCommands(plugin: VaultTransferPlugin) {
 
 	plugin.addCommand({
 		id: 'transfer-note-to-vault',
-		name: 'Transfer current note to other vaults',
+		name: 'Copy or move current note to other vaults',
 		editorCheckCallback: (checking, editor, ctx) => {
 			const file = ctx.file;
 			if (!file) return false;
@@ -97,7 +108,7 @@ export function addCommands(plugin: VaultTransferPlugin) {
 
 	plugin.addCommand({
 		id: 'transfer-note-to-folder',
-		name: 'Transfer current note to a folder in another vault',
+		name: 'Copy or move current note to a folder in another vault',
 		checkCallback: (checking) => {
 			const file = plugin.app.workspace.getActiveFile();
 			if (!file) return false;
@@ -113,8 +124,8 @@ export function addCommands(plugin: VaultTransferPlugin) {
 			const file = ctx.file;
 			if (!file) return false;
 			if (!checking) {
-				void chooseTargets(plugin, [file], 'link').then((targets) => {
-					if (targets) insertLinks(editor, file, targets);
+				void chooseTargets(plugin, [file], 'link').then((chosen) => {
+					if (chosen) insertLinks(editor, file, chosen.targets);
 				});
 			}
 			return true;
@@ -127,13 +138,13 @@ function addTransferItems(plugin: VaultTransferPlugin, menu: Menu, items: TAbstr
 	if (transferable.length === 0) return;
 	menu.addItem((item) => {
 		item.setSection('action')
-			.setTitle('Transfer to other vaults…')
+			.setTitle('Copy or move to other vaults…')
 			.setIcon('folder-output')
 			.onClick(() => void transferItems(plugin, transferable));
 	});
 	menu.addItem((item) => {
 		item.setSection('action')
-			.setTitle('Transfer to a folder in another vault…')
+			.setTitle('Copy or move to a folder in another vault…')
 			.setIcon('folder-tree')
 			.onClick(() => void transferToFolder(plugin, transferable));
 	});
