@@ -1,34 +1,51 @@
 # Obsidian Vault Transfer
 
-Transfers the contents of the selected note to another vault, then links to it from the original note.
+Copies notes, folders and the files they embed from this vault into one or more other vaults, then deletes, links or tags the original.
 
 ## How to use
 
-1. Set the output vault and (optionally) output folder in the settings tab. You can also configure:
-    - To create a link to the transferred note in the original note. If set to `false`, you can allow the plugin to delete the original note.
-    - If the file must overwrite an existing file in the target vault.
-2. Confirm that the target vault and folder exist.
-3. Open the note you want to transfer.
-4. Run `Vault Transfer: Transfer current note to other vault: From settings`.
+1. Under Settings → Vault Transfer (local), add your target vaults with **+**. The list offers every vault Obsidian knows on this computer, or you can paste a path.
+2. Right-click a note, a folder or a multi-selection and choose **Transfer to other vaults…**, click the ribbon icon, or run **Transfer current note to other vaults** from the command palette.
+3. Tick the vaults to send to. The choice is remembered.
+4. Optionally turn on **Preview before transfer** on the same screen: you then see every destination, attachment and conflict per vault, and nothing is written until you confirm. The toggle remembers its last state.
 
-![vault-transfer](https://user-images.githubusercontent.com/92801558/212498180-34ed6ddf-9800-4904-b5a8-209be067e992.gif)
+### Where a copy goes
 
-It is also possible to transfer multiple notes at once. In this case, the plugin will create a folder with the same name as the original folder, and transfer the notes inside it.
+For each target vault, in this order:
 
-You can also use the file-menu to transfer the folder or note, and you can also send to a specific folder in the target vault, or create a new folder in the target vault, and then transfer the note to it.
+1. **The same folder, or the closest parent that exists.** A note from `Projects/2026/Q1` goes to `Projects/2026/Q1` if the target has it, else `Projects/2026`, else `Projects`. A folder that exists in the target at the same path is merged into.
+2. **The vault's default folder**, set per target in settings (created if missing).
+3. **Ask.** You pick a folder (the vault root is first) or type a name to create one. Escape skips that vault.
 
-## Other commands
+**Transfer to a folder in another vault…** skips all of this and uses the folder you pick.
 
-**Insert link to current note in other vault**
+A folder keeps its subfolders. Images and other files a note embeds or links to go where the target vault's own "Default location for new attachments" setting says (for example `_System`).
 
-Inserts a link to the current note in the other vault, without transferring the contents. Used when you know a file with the same name already exists in the other vault.
+### Settings
 
-**Transfer current note to other vault: From list**
+- **Target vaults**: each with an optional default folder.
+- **Delete original**: moves the original to the trash once every chosen vault has a copy, following your "Deleted files" preference. A folder is only deleted when every file in it was copied everywhere.
+- **Replace with link** (when not deleting): replaces the original note with `obsidian://open` links to its copies, one per vault.
+- **Tag to assign** (when not deleting): added to the original's `tags` property and kept out of the copies.
+- **Add source properties**: copies get `source_vault`, `source_path` and `transferred` properties.
+- **Overwrite existing files**: if off, existing files in a target are skipped and reported, and the original is left unchanged.
 
-If the "Root directory of vaults" setting is configured, this command will allow you to pick any vault within that root to transfer to.
+**Insert link to current note in other vaults** inserts links without copying, for notes that already exist in the other vaults.
+
+## Install locally
+
+This fork uses the plugin id `vault-transfer-local`, so Obsidian's community plugin updater never replaces it with the original `vault-transfer`. Settings from the original plugin are not picked up automatically: copy `data.json` from `.obsidian/plugins/vault-transfer/` and its output vault becomes the first target.
+
+1. `npm install`
+2. `npm run build` (or `npm run dev` to rebuild on every change)
+3. Copy or symlink `main.js`, `manifest.json` and `styles.css` into `<your vault>/.obsidian/plugins/vault-transfer-local/`.
+4. Enable "Vault Transfer (local)" under Settings → Community plugins.
+
+`npm run lint` runs Obsidian's official plugin lint rules.
 
 ## Current Limitations
 
 -   This plugin only works on desktop.
--   A transfer can only be fired from a Markdown file. Other file types can be transferred alongside a markdown file when linked to, but cannot yet be transferred on their own.
--   You need to input the full file path of the target vault in order to transfer, so you may run into problems if you are attempting to use this plugin from multiple devices.
+-   Commands work on the open note. Other file types can be transferred from the file menu; they are copied but never replaced with a link.
+-   Target vaults are stored as full paths on this computer, so settings synced to another device need their targets added again.
+-   Attachments are found by name in the target, so `![[img.png]]` keeps working. Markdown links with a relative path (`![](../img.png)`) are not rewritten.
