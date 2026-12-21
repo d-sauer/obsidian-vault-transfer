@@ -1,55 +1,32 @@
-import { existsSync, readdirSync } from 'fs';
-import { access, copyFile, mkdir } from 'fs/promises';
+import { access, copyFile, mkdir, writeFile } from 'fs/promises';
 import { posix as path } from 'path';
-import { App, Editor, FileSystemAdapter, TFile, TFolder } from 'obsidian';
-import { unixNormalizePath, VaultTransferSettings } from './settings';
-import { buildVaultLink, normalizeTags, removePathSegments, showNotice } from './utils';
+import { App, Editor, FileSystemAdapter, parseYaml, stringifyYaml, TAbstractFile, TFile, TFolder } from 'obsidian';
+import { normalizeFolder, TargetVault, targetName, VaultTransferSettings } from './settings';
+import { buildVaultLink, normalizeTags, showNotice } from './utils';
+import { attachmentFolderFor, isDirectory, matchFolder, readAttachmentSetting } from './vaults';
 
 export type TransferOutcome = 'copied' | 'skipped' | 'failed';
 
-/** Where one file goes: `baseDir` must already exist, everything below it is created. */
-export interface TransferTarget {
-	baseDir: string;
-	outputPath: string;
-}
+/** Asks the user for a folder in `target`; resolves to a folder relative to its root, or null when cancelled. */
+export type FolderPrompt = (target: TargetVault, item: TAbstractFile) => Promise<string | null>;
 
-interface TransferOptions {
+export interface TransferRequest {
+	items: TAbstractFile[];
+	targets: TargetVault[];
+	settings: VaultTransferSettings;
+	askFolder: FolderPrompt;
+	/** Editor showing the note, so a link replacement keeps the cursor and undo history. */
 	editor?: Editor | null;
-	target?: TransferTarget;
-	/** Part of a folder transfer: the folder decides about deletion and reports once. */
-	inFolder?: boolean;
+	/** A folder the user already picked, used for every target instead of looking one up. */
+	fixedFolder?: string;
+	/** Today's date for the "transferred" property; a parameter so tests stay stable. */
+	today?: string;
 }
 
-/**
- * Lists all directories that could be vaults
- * (excluding those starting with a '.') in the specified root directory
- */
-export function listPossibleVaults(rootDirectory: string): string[] {
-	if (rootDirectory.trim().length === 0 || !existsSync(rootDirectory)) {
-		showNotice(`Error: Root directory of vaults "${rootDirectory}" is not set or does not exist.`);
-		return [];
-	}
-	return readdirSync(rootDirectory, { withFileTypes: true })
-		.filter((dirent) => dirent.isDirectory() && !dirent.name.startsWith('.'))
-		.map((dirent) => dirent.name);
-}
-
-function vaultName(outputVault: string): string {
-	return path.basename(unixNormalizePath(outputVault));
-}
-
-/** The note's path inside the target vault when the settings decide where it goes. */
-function settingsPathInVault(file: TFile, settings: VaultTransferSettings): string {
-	const relative = settings.recreateTree ? removePathSegments(file.path, settings.removePath) : file.name;
-	return path.join(unixNormalizePath(settings.outputFolder), relative);
-}
-
-function targetFromSettings(file: TFile, settings: VaultTransferSettings): TransferTarget {
-	const vault = unixNormalizePath(settings.outputVault);
-	return {
-		baseDir: path.join(vault, unixNormalizePath(settings.outputFolder)),
-		outputPath: path.join(vault, settingsPathInVault(file, settings)),
-	};
+interface Copy {
+	target: TargetVault;
+	pathInVault: string;
+	outcome: TransferOutcome;
 }
 
 async function exists(filePath: string): Promise<boolean> {
@@ -61,149 +38,76 @@ async function exists(filePath: string): Promise<boolean> {
 	}
 }
 
-/**
- * Copies a file (and the attachments a note links to) to another vault, then, depending on the
- * settings, deletes the original or replaces a note's contents with a link to the copy.
- */
-export async function transferNote(app: App, file: TFile, settings: VaultTransferSettings, options: TransferOptions = {}): Promise<TransferOutcome> {
-	try {
-		if (showErrorIfSettingsInvalid(settings)) {
-			return 'failed';
-		}
-
-		const adapter = app.vault.adapter;
-		if (!(adapter instanceof FileSystemAdapter)) {
-			showNotice('Error: Vault Transfer only works with a vault stored on the local file system.');
-			return 'failed';
-		}
-
-		const { baseDir, outputPath } = options.target ?? targetFromSettings(file, settings);
-		const isNote = file.extension === 'md';
-
-		if (!(await exists(baseDir))) {
-			showNotice(`Error: Directory does not exist at ${baseDir}`);
-			return 'failed';
-		}
-
-		if ((await exists(outputPath)) && !settings.overwrite) {
-			if (!options.inFolder) showNotice(`Skipped ${file.path}: ${outputPath} already exists.`);
-			return 'skipped';
-		}
-
-		if (!options.inFolder) showNotice(`Copying ${file.path} to ${outputPath}`);
-
-		const tagToAssign = settings.tagToAssign.trim();
-		const tagOriginal = isNote && !settings.deleteOriginal && tagToAssign !== '';
-		// A note transferred again must not carry the "transferred" tag into the other vault.
-		if (tagOriginal) {
-			await removeTagFromNote(app, file, tagToAssign);
-		}
-
-		await mkdir(path.dirname(outputPath), { recursive: true });
-		await copyFile(adapter.getFullPath(file.path), outputPath);
-		if (isNote) {
-			await copyAllAttachments(app, file, outputPath, adapter, settings.overwrite);
-		}
-
-		if (settings.deleteOriginal) {
-			if (!options.inFolder) await app.fileManager.trashFile(file);
-		} else if (settings.createLink && isNote) {
-			const pathInVault = path.relative(unixNormalizePath(settings.outputVault), outputPath);
-			const link = buildVaultLink(file.basename, vaultName(settings.outputVault), pathInVault);
-			if (options.editor) options.editor.setValue(link);
-			else await app.vault.modify(file, link);
-		}
-
-		if (tagOriginal) {
-			await assignTagToNote(app, file, tagToAssign);
-		}
-		return 'copied';
-	} catch (e) {
-		showNotice(`Error copying ${file.path}:`, e);
-		return 'failed';
-	}
+/** The folder a file or folder sits in, relative to the vault root ("" for the root). */
+function parentDir(item: TAbstractFile): string {
+	const parent = item.parent?.path ?? '';
+	return parent === '/' ? '' : parent;
 }
 
 /** All files in a folder and its subfolders. */
-function listToTransfer(folder: TFolder): TFile[] {
-	const filesToTransfer: TFile[] = [];
+function listFiles(folder: TFolder): TFile[] {
+	const files: TFile[] = [];
 	for (const child of folder.children) {
-		if (child instanceof TFile) {
-			filesToTransfer.push(child);
-		} else if (child instanceof TFolder) {
-			filesToTransfer.push(...listToTransfer(child));
-		}
+		if (child instanceof TFile) files.push(child);
+		else if (child instanceof TFolder) files.push(...listFiles(child));
 	}
-	return filesToTransfer;
+	return files;
 }
 
 /**
- * Transfers a folder with its subfolders, keeping its structure under `destinationDir` (or the
- * output folder from the settings). The original folder is only deleted when every file copied.
+ * Where an item goes in a target: the deepest matching folder from the source path, else the target's
+ * default folder (created if missing), else whatever the user picks.
  */
-export async function transferFolder(app: App, folder: TFolder, settings: VaultTransferSettings, destinationDir?: string): Promise<void> {
-	if (showErrorIfSettingsInvalid(settings)) return;
-
-	const files = listToTransfer(folder);
-	const counts: Record<TransferOutcome, number> = { copied: 0, skipped: 0, failed: 0 };
-	const notice = showNotice(`Transferring ${files.length} files from ${folder.path}…`);
-
-	for (const file of files) {
-		let target: TransferTarget | undefined;
-		if (destinationDir !== undefined || !settings.recreateTree) {
-			const baseDir = destinationDir ?? path.join(unixNormalizePath(settings.outputVault), unixNormalizePath(settings.outputFolder));
-			const relative = file.path.slice(folder.path.length).replace(/^\/+/, '');
-			target = { baseDir, outputPath: path.join(baseDir, folder.name, relative) };
-		}
-		counts[await transferNote(app, file, settings, { target, inFolder: true })]++;
+async function resolveFolder(request: TransferRequest, target: TargetVault, item: TAbstractFile, answers: Map<string, string | null>): Promise<string | null> {
+	if (request.fixedFolder !== undefined) return request.fixedFolder;
+	// A folder that already exists in the target at the same path is merged into, even at the root.
+	if (item instanceof TFolder && isDirectory(path.join(target.path, item.path))) return parentDir(item);
+	const matched = matchFolder(target.path, parentDir(item));
+	if (matched !== null) return matched;
+	const fallback = normalizeFolder(target.defaultFolder);
+	if (fallback !== '') {
+		await mkdir(path.join(target.path, fallback), { recursive: true });
+		return fallback;
 	}
-
-	notice.hide();
-	const summary = `${folder.path}: ${counts.copied} copied, ${counts.skipped} skipped, ${counts.failed} failed.`;
-	if (settings.deleteOriginal) {
-		if (counts.skipped === 0 && counts.failed === 0) {
-			await app.fileManager.trashFile(folder);
-			showNotice(`${summary} Original folder deleted.`);
-		} else {
-			showNotice(`${summary} Original folder kept because not every file was copied.`);
-		}
-	} else {
-		showNotice(summary);
-	}
+	// Several selected files from one folder share a single question per target.
+	const key = `${target.path}\n${parentDir(item)}`;
+	if (!answers.has(key)) answers.set(key, await request.askFolder(target, item));
+	return answers.get(key) ?? null;
 }
 
-/**
- * Inserts a link at the cursor to the current file in another vault.
- */
-export function insertLinkToOtherVault(editor: Editor, file: TFile, settings: VaultTransferSettings) {
-	if (showErrorIfSettingsInvalid(settings)) return;
-	editor.replaceSelection(buildVaultLink(file.basename, vaultName(settings.outputVault), settingsPathInVault(file, settings)));
-}
+const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n?---[ \t]*(\r?\n|$)/;
 
 /**
- * Ensures necessary info has been set in plugin settings, otherwise displays an error notice.
- * @returns True if an error was shown, otherwise false.
+ * The note text as written into a target: adds the source properties and drops the tag that marks
+ * the original as transferred, so a note sent again does not carry it into the other vault.
  */
-export function showErrorIfSettingsInvalid(settings: VaultTransferSettings): boolean {
-	if (settings.outputVault.trim().length === 0) {
-		showNotice('Error: Target vault has not been set.');
-		return true;
+export function prepareCopy(content: string, sourceVault: string, sourcePath: string, settings: VaultTransferSettings, today: string): string {
+	const tag = settings.tagToAssign.trim();
+	if (!settings.addSourceInfo && tag === '') return content;
+
+	const match = FRONTMATTER.exec(content);
+	const body = match ? content.slice(match[0].length) : content;
+	const parsed: unknown = match ? parseYaml(match[1] ?? '') : null;
+	const frontmatter: Record<string, unknown> = parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+
+	if (tag !== '' && frontmatter.tags !== undefined) {
+		const tags = normalizeTags(frontmatter.tags).filter((existing) => existing !== tag);
+		if (tags.length > 0) frontmatter.tags = tags;
+		else delete frontmatter.tags;
 	}
-	if (!existsSync(settings.outputVault)) {
-		showNotice(`Error: Target vault does not exist at ${settings.outputVault}`);
-		return true;
+	if (settings.addSourceInfo) {
+		frontmatter.source_vault = sourceVault;
+		frontmatter.source_path = sourcePath;
+		frontmatter.transferred = today;
 	}
-	return false;
+	if (Object.keys(frontmatter).length === 0) return body;
+	return `---\n${stringifyYaml(frontmatter)}---\n${body}`;
 }
 
-/**
- * Copies the files a note embeds or links to (not other notes) next to the transferred note,
- * keeping their path from this vault.
- */
-async function copyAllAttachments(app: App, file: TFile, outputPath: string, adapter: FileSystemAdapter, overwrite: boolean) {
+async function copyAttachments(app: App, adapter: FileSystemAdapter, file: TFile, target: TargetVault, noteDir: string, overwrite: boolean) {
 	const cache = app.metadataCache.getFileCache(file);
 	const links = [...(cache?.embeds ?? []), ...(cache?.links ?? []), ...(cache?.frontmatterLinks ?? [])];
-	const outputDir = path.dirname(outputPath);
+	const folder = attachmentFolderFor(readAttachmentSetting(target.path, app.vault.configDir), noteDir);
 	const seen = new Set<string>();
 
 	for (const link of links) {
@@ -211,14 +115,34 @@ async function copyAllAttachments(app: App, file: TFile, outputPath: string, ada
 		if (!attachment || attachment.extension === 'md' || seen.has(attachment.path)) continue;
 		seen.add(attachment.path);
 
-		const destination = path.join(outputDir, attachment.path);
+		const destination = path.join(target.path, folder, attachment.name);
 		if (!overwrite && (await exists(destination))) continue;
 		await mkdir(path.dirname(destination), { recursive: true });
 		await copyFile(adapter.getFullPath(attachment.path), destination);
 	}
 }
 
-async function assignTagToNote(app: App, file: TFile, tag: string) {
+async function copyToTarget(app: App, adapter: FileSystemAdapter, file: TFile, target: TargetVault, pathInVault: string, request: TransferRequest): Promise<TransferOutcome> {
+	const outputPath = path.join(target.path, pathInVault);
+	try {
+		if ((await exists(outputPath)) && !request.settings.overwrite) return 'skipped';
+		await mkdir(path.dirname(outputPath), { recursive: true });
+		if (file.extension === 'md') {
+			const content = await app.vault.read(file);
+			const today = request.today ?? new Date().toISOString().slice(0, 10);
+			await writeFile(outputPath, prepareCopy(content, app.vault.getName(), file.path, request.settings, today), 'utf8');
+			await copyAttachments(app, adapter, file, target, path.dirname(pathInVault).replace(/^\.$/, ''), request.settings.overwrite);
+		} else {
+			await copyFile(adapter.getFullPath(file.path), outputPath);
+		}
+		return 'copied';
+	} catch (e) {
+		showNotice(`Error copying ${file.path} to ${outputPath}:`, e);
+		return 'failed';
+	}
+}
+
+async function assignTag(app: App, file: TFile, tag: string) {
 	await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
 		const tags = normalizeTags(fm.tags);
 		if (!tags.includes(tag)) tags.push(tag);
@@ -226,9 +150,97 @@ async function assignTagToNote(app: App, file: TFile, tag: string) {
 	});
 }
 
-async function removeTagFromNote(app: App, file: TFile, tag: string) {
-	await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-		if (fm.tags === undefined) return;
-		fm.tags = normalizeTags(fm.tags).filter((existing) => existing !== tag);
+/** Links the original note to its copies, one line per target, labelled by vault when there are several. */
+function linkText(file: TFile, copies: Copy[]): string {
+	return copies
+		.map((copy) => buildVaultLink(copies.length > 1 ? `${file.basename} (${targetName(copy.target)})` : file.basename, targetName(copy.target), copy.pathInVault))
+		.join('\n');
+}
+
+/** Deletes, links or tags the original once every target has its copy; otherwise leaves it untouched. */
+async function finishOriginal(app: App, file: TFile, copies: Copy[], request: TransferRequest, deleteFile: boolean) {
+	const { settings } = request;
+	if (!copies.every((copy) => copy.outcome === 'copied')) return;
+	if (settings.deleteOriginal) {
+		if (deleteFile) await app.fileManager.trashFile(file);
+		return;
+	}
+	if (file.extension !== 'md') return;
+	if (settings.createLink) {
+		const link = linkText(file, copies);
+		if (request.editor && app.workspace.getActiveFile() === file) request.editor.setValue(link);
+		else await app.vault.modify(file, link);
+	}
+	const tag = settings.tagToAssign.trim();
+	if (tag !== '') await assignTag(app, file, tag);
+}
+
+/**
+ * Copies files and folders into every chosen target, then handles the originals. A folder keeps its
+ * subfolders, and an original is only deleted or replaced when all targets got a copy.
+ */
+export async function transfer(app: App, request: TransferRequest): Promise<void> {
+	const adapter = app.vault.adapter;
+	if (!(adapter instanceof FileSystemAdapter)) {
+		showNotice('Error: Vault Transfer only works with a vault stored on the local file system.');
+		return;
+	}
+	const missing = request.targets.filter((target) => !isDirectory(target.path));
+	if (missing.length > 0) {
+		showNotice(`Error: Target vault not found: ${missing.map((target) => target.path).join(', ')}`);
+		return;
+	}
+
+	const copies = new Map<TFile, Copy[]>();
+	const counts = new Map<TargetVault, Record<TransferOutcome, number>>();
+	const answers = new Map<string, string | null>();
+	const progress = showNotice('Transferring…');
+
+	for (const target of request.targets) {
+		const count = { copied: 0, skipped: 0, failed: 0 };
+		counts.set(target, count);
+		for (const item of request.items) {
+			const folder = await resolveFolder(request, target, item, answers);
+			const files = item instanceof TFolder ? listFiles(item) : item instanceof TFile ? [item] : [];
+			for (const file of files) {
+				const relative = item instanceof TFolder ? path.join(item.name, file.path.slice(item.path.length + 1)) : file.name;
+				const pathInVault = folder === null ? '' : path.join(folder, relative);
+				const outcome = folder === null ? 'skipped' : await copyToTarget(app, adapter, file, target, pathInVault, request);
+				count[outcome]++;
+				copies.set(file, [...(copies.get(file) ?? []), { target, pathInVault, outcome }]);
+			}
+		}
+	}
+
+	for (const item of request.items) {
+		if (item instanceof TFolder) {
+			const files = listFiles(item);
+			for (const file of files) await finishOriginal(app, file, copies.get(file) ?? [], request, false);
+			const complete = files.every((file) => (copies.get(file) ?? []).every((copy) => copy.outcome === 'copied'));
+			if (request.settings.deleteOriginal && complete) await app.fileManager.trashFile(item);
+		} else if (item instanceof TFile) {
+			await finishOriginal(app, item, copies.get(item) ?? [], request, true);
+		}
+	}
+
+	progress.hide();
+	const lines = request.targets.map((target) => {
+		const count = counts.get(target) ?? { copied: 0, skipped: 0, failed: 0 };
+		const extra = [count.skipped > 0 ? `${count.skipped} skipped` : '', count.failed > 0 ? `${count.failed} failed` : ''].filter((part) => part !== '');
+		return `${targetName(target)}: ${count.copied} copied${extra.length > 0 ? `, ${extra.join(', ')}` : ''}`;
 	});
+	const incomplete = [...copies.values()].some((list) => list.some((copy) => copy.outcome !== 'copied'));
+	if (incomplete && (request.settings.deleteOriginal || request.settings.createLink)) {
+		lines.push('Originals of files not copied everywhere were left unchanged.');
+	}
+	showNotice(lines.join('\n'));
+}
+
+/** Inserts links at the cursor to where this note would be in each target, without copying. */
+export function insertLinks(editor: Editor, file: TFile, targets: TargetVault[]) {
+	const copies: Copy[] = targets.map((target) => {
+		const dir = matchFolder(target.path, parentDir(file)) ?? normalizeFolder(target.defaultFolder);
+		return { target, pathInVault: path.join(dir, file.name), outcome: 'copied' };
+	});
+	editor.replaceSelection(linkText(file, copies));
 }

@@ -1,166 +1,227 @@
-import { App, PluginSettingTab, Setting, normalizePath } from 'obsidian';
+import { existsSync } from 'fs';
+import { homedir } from 'os';
+import { posix as path } from 'path';
+import { App, FuzzySuggestModal, normalizePath, PluginSettingTab, SettingDefinitionItem } from 'obsidian';
 import type VaultTransferPlugin from './main';
+import { listKnownVaults } from './vaults';
+import { showNotice } from './utils';
+
+export interface TargetVault {
+	/** Absolute path of the target vault's root folder. */
+	path: string;
+	/** Folder inside the target used when the note's own folder is not found there; empty means ask. */
+	defaultFolder: string;
+}
 
 export interface VaultTransferSettings {
-	rootDirectory: string;
-    outputVault: string;
-    outputFolder: string;
-    createLink: boolean;
-    deleteOriginal: boolean; //takes precedence over createLink and tagToAssign
-  	tagToAssign: string; //only relevant deleteOriginal is false
-    overwrite: boolean; //if set to false => skip file if it already exists
-    recreateTree: boolean; //if set to true => recreate the folder structure in the new vault
-    removePath: string[]; //allow to remove parts of the path, separate in the settings by space/comma
+	targets: TargetVault[];
+	/** Paths of the targets ticked last time, so the picker starts with them. */
+	lastSelected: string[];
+	deleteOriginal: boolean; //takes precedence over createLink and tagToAssign
+	createLink: boolean;
+	tagToAssign: string;
+	addSourceInfo: boolean;
+	overwrite: boolean; //if set to false => skip file if it already exists
 }
 
 export const DEFAULT_SETTINGS: VaultTransferSettings = {
-	rootDirectory: '',
-    outputVault: '',
-    outputFolder: '',
-    createLink: true,
-    deleteOriginal: false,
-  	tagToAssign:"",
-    overwrite: false,
-    recreateTree: false,
-    removePath: []
+	targets: [],
+	lastSelected: [],
+	deleteOriginal: false,
+	createLink: true,
+	tagToAssign: '',
+	addSourceInfo: true,
+	overwrite: false,
+};
+
+/** Settings saved by 1.3.0 had one output vault and folder; carry them over as the first target. */
+export function migrateSettings(saved: Record<string, unknown> | null): VaultTransferSettings {
+	const settings: VaultTransferSettings = Object.assign({}, DEFAULT_SETTINGS, saved);
+	const legacyVault = typeof saved?.outputVault === 'string' ? saved.outputVault.trim() : '';
+	if (settings.targets.length === 0 && legacyVault !== '') {
+		const legacyFolder = typeof saved?.outputFolder === 'string' ? saved.outputFolder : '';
+		settings.targets = [{ path: unixNormalizePath(legacyVault), defaultFolder: normalizeFolder(legacyFolder) }];
+	}
+	for (const key of ['outputVault', 'outputFolder', 'rootDirectory', 'recreateTree', 'removePath', 'moveToSystemTrash']) {
+		delete (settings as unknown as Record<string, unknown>)[key];
+	}
+	return settings;
 }
 
-export function unixNormalizePath(path: string): string {
-    const normalized = normalizePath(path);
-    // Check if running on a Unix-like system and path had a leading slash
-    if (path.startsWith('/') && !normalized.startsWith('/')) {
-        return '/' + normalized;
-    }
-    return normalized;
+export function unixNormalizePath(value: string): string {
+	const normalized = normalizePath(value);
+	// normalizePath drops the leading slash of absolute macOS and Linux paths.
+	if (value.startsWith('/') && !normalized.startsWith('/')) {
+		return '/' + normalized;
+	}
+	return normalized;
 }
 
+/** A folder inside a vault: no leading or trailing slash, "" for the vault root. */
+export function normalizeFolder(value: string): string {
+	const normalized = normalizePath(value.trim());
+	return normalized === '/' ? '' : normalized.replace(/^\/+|\/+$/g, '');
+}
+
+export function targetName(target: TargetVault): string {
+	return path.basename(target.path);
+}
+
+interface VaultChoice {
+	path: string;
+	label: string;
+}
+
+/** Offers the vaults Obsidian knows, plus whatever path the user types. */
+class AddVaultModal extends FuzzySuggestModal<VaultChoice> {
+	constructor(
+		app: App,
+		private vaults: string[],
+		private onPick: (vaultPath: string) => void,
+	) {
+		super(app);
+		this.setPlaceholder('Choose one of your vaults, or paste the full path of a vault folder');
+	}
+
+	getItems(): VaultChoice[] {
+		const choices = this.vaults.map((vault) => ({ path: vault, label: `${path.basename(vault)} — ${vault}` }));
+		const typed = this.inputEl.value.trim();
+		if (/^([a-zA-Z]:)?[\\/]/.test(typed) || typed.startsWith('~')) {
+			choices.push({ path: typed, label: `Use path “${typed}”` });
+		}
+		return choices;
+	}
+
+	getItemText(item: VaultChoice): string {
+		return item.label;
+	}
+
+	onChooseItem(item: VaultChoice): void {
+		this.onPick(item.path);
+	}
+}
+
+type ToggleKey = 'deleteOriginal' | 'createLink' | 'addSourceInfo' | 'overwrite';
 
 export class SettingTab extends PluginSettingTab {
-    plugin: VaultTransferPlugin;
+	constructor(
+		app: App,
+		private plugin: VaultTransferPlugin,
+	) {
+		super(app, plugin);
+	}
 
-    constructor(app: App, plugin: VaultTransferPlugin) {
-        super(app, plugin);
-        this.plugin = plugin;
-    }
+	private async addTarget(rawPath: string) {
+		const vaultPath = unixNormalizePath(rawPath.trim().replace(/^~(?=\/|$)/, homedir()));
+		const settings = this.plugin.settings;
+		if (vaultPath === '' || !existsSync(vaultPath)) {
+			showNotice(`Error: No folder at "${rawPath}".`);
+			return;
+		}
+		if (vaultPath === this.plugin.currentVaultPath()) {
+			showNotice('Error: That is the vault you are in.');
+			return;
+		}
+		if (settings.targets.some((target) => target.path === vaultPath)) {
+			showNotice(`${path.basename(vaultPath)} is already a target.`);
+			return;
+		}
+		const configDir = this.app.vault.configDir;
+		if (!existsSync(path.join(vaultPath, configDir))) {
+			showNotice(`Note: ${vaultPath} has no ${configDir} folder; it may not be a vault yet.`);
+		}
+		settings.targets.push({ path: vaultPath, defaultFolder: '' });
+		await this.plugin.saveSettings();
+		this.update();
+	}
 
-    display(): void {
-        const { containerEl } = this;
+	private openAddVault() {
+		const taken = new Set([this.plugin.currentVaultPath(), ...this.plugin.settings.targets.map((target) => target.path)]);
+		const vaults = listKnownVaults().filter((vault) => !taken.has(vault));
+		new AddVaultModal(this.app, vaults, (vault) => void this.addTarget(vault)).open();
+	}
 
-        containerEl.empty();
+	getControlValue(key: string): unknown {
+		const settings = this.plugin.settings;
+		const folderOf = /^defaultFolder:(\d+)$/.exec(key);
+		if (folderOf) return settings.targets[Number(folderOf[1])]?.defaultFolder ?? '';
+		return (settings as unknown as Record<string, unknown>)[key];
+	}
 
-        new Setting(containerEl).setName('Path').setHeading();
+	async setControlValue(key: string, value: unknown) {
+		const settings = this.plugin.settings;
+		const folderOf = /^defaultFolder:(\d+)$/.exec(key);
+		if (folderOf) {
+			const target = settings.targets[Number(folderOf[1])];
+			if (target) target.defaultFolder = normalizeFolder(String(value));
+		} else if (key === 'tagToAssign') {
+			settings.tagToAssign = String(value).trim().replace(/^#/, '');
+		} else {
+			settings[key as ToggleKey] = Boolean(value);
+		}
+		await this.plugin.saveSettings();
+		if (key === 'deleteOriginal') this.update();
+	}
 
-        new Setting(containerEl)
-            .setName('Output vault')
-            .setDesc('The full file path to the other vault root folder.')
-            .addText(text => text
-                .setPlaceholder('C:/MyVault')
-                .setValue(this.plugin.settings.outputVault)
-                .onChange(async (value) => {
-                    this.plugin.settings.outputVault = unixNormalizePath(value);
-                    await this.plugin.saveSettings();
-                })
-            );
-
-		new Setting(containerEl)
-			.setName('Root directory of vaults')
-			.setDesc('The full file path to the directory containing all vaults.')
-			.addText(text => text
-				.setPlaceholder('C:/AllMyVaults')
-				.setValue(this.plugin.settings.rootDirectory)
-				.onChange(async (value) => {
-					this.plugin.settings.rootDirectory = unixNormalizePath(value);
-					await this.plugin.saveSettings();
-				})
-			);
-        new Setting(containerEl)
-            .setName('Recreate folder structure')
-            .setDesc('If set to true, the folder structure of the original file will be recreated in the new vault.')
-            .addToggle(toggle => toggle
-                .setValue(this.plugin.settings.recreateTree)
-                .onChange(async (value) => {
-                    this.plugin.settings.recreateTree = value;
-                    this.display();
-                    await this.plugin.saveSettings();
-                })
-            );
-
-        if (this.plugin.settings.recreateTree) {
-            new Setting(containerEl)
-                .setName('Remove folders from path')
-                .setDesc('Removes the specified folders from the output path, if present. Separate folders by using a comma or a new line. Names are case insensitive.')
-                .addTextArea(text =>
-                    text
-                        .setPlaceholder('RemoveThisFolder, AndThis')
-                        .setValue(this.plugin.settings.removePath.join(', '))
-                        .onChange(async (value) => {
-                            const rawPaths = value.split(/[,\n]/);
-                            const cleanPaths: string[] = [];
-                            // Remove empty strings, and clean up paths
-                            for (const path of rawPaths) {
-                                const trimmedPath = path.trim();
-                                if (trimmedPath == "") {
-                                    continue;
-                                }
-                                cleanPaths.push(unixNormalizePath(trimmedPath));
-                            }
-
-                            this.plugin.settings.removePath = cleanPaths;
-                            await this.plugin.saveSettings();
-                        })
-                );
-        }
-
-        new Setting(containerEl).setName('Original file').setHeading();
-
-        new Setting(containerEl)
-            .setName('Delete original')
-            .setDesc('Delete the original after it was copied, following your "Deleted files" preference. A folder is only deleted when every file in it was copied.')
-            .addToggle(toggle => toggle
-                .setValue(this.plugin.settings.deleteOriginal)
-                .onChange(async (value) => {
-                    this.plugin.settings.deleteOriginal = value;
-                    await this.plugin.saveSettings();
-                    this.display();
-                })
-            );
-
-        if (!this.plugin.settings.deleteOriginal) {
-            new Setting(containerEl)
-                .setName('Create link')
-                .setDesc('Replace the contents of a transferred note with a link to its copy in the other vault. If off, the note is left unchanged. Other files are never replaced.')
-                .addToggle(toggle => toggle
-                    .setValue(this.plugin.settings.createLink)
-                    .onChange(async (value) => {
-                        this.plugin.settings.createLink = value;
-                        await this.plugin.saveSettings();
-                        this.display();
-                    })
-                );
-        }
-
-	    if (!this.plugin.settings.deleteOriginal) {
-	      new Setting(containerEl).setName("Tag to assign").setDesc(
-	        "Add a tag to be assigned automatically to the original note after transfer (without `#`)"
-	      ).addText(
-	        (tag) => tag.setPlaceholder("Transferred").setValue(this.plugin.settings.tagToAssign).onChange(async (value) => {
-	          this.plugin.settings.tagToAssign = value.trim();
-	          await this.plugin.saveSettings();
-	        })
-	      );
-	    }
-		
-        new Setting(containerEl).setName('Other').setHeading();
-
-        new Setting(containerEl)
-            .setName('Overwrite')
-            .setDesc('If set to false, the file will be skipped if it already exists in the other vault.')
-            .addToggle(toggle => toggle
-                .setValue(this.plugin.settings.overwrite)
-                .onChange(async (value) => {
-                    this.plugin.settings.overwrite = value;
-                    await this.plugin.saveSettings();
-                })
-            );
-    }
+	getSettingDefinitions(): SettingDefinitionItem[] {
+		const settings = this.plugin.settings;
+		const keeping = () => !settings.deleteOriginal;
+		return [
+			{
+				type: 'list',
+				heading: 'Target vaults',
+				emptyState: 'No target vaults yet. Use + to add one.',
+				addItem: { name: 'Add target vault', action: () => this.openAddVault() },
+				onDelete: (index) => {
+					settings.targets.splice(index, 1);
+					void this.plugin.saveSettings().then(() => this.update());
+				},
+				items: settings.targets.map((target, index) => ({
+					id: target.path,
+					name: targetName(target),
+					desc: `${target.path}. Default folder, used when the note's own folder is not in this vault (empty: ask):`,
+					control: { type: 'text', key: `defaultFolder:${index}`, placeholder: 'Ask each time' },
+				})),
+			},
+			{
+				type: 'group',
+				heading: 'Original after transfer',
+				items: [
+					{
+						name: 'Delete original',
+						desc: 'Move the original to the trash once every chosen vault has a copy, following your "Deleted files" preference.',
+						control: { type: 'toggle', key: 'deleteOriginal' },
+					},
+					{
+						name: 'Replace with link',
+						desc: "Replace the original note's contents with links to its copies. Images and other files are never replaced.",
+						visible: keeping,
+						control: { type: 'toggle', key: 'createLink' },
+					},
+					{
+						name: 'Tag to assign',
+						desc: 'Added to the original note\'s "tags" property, without #. Leave empty for none.',
+						visible: keeping,
+						control: { type: 'text', key: 'tagToAssign', placeholder: 'transferred' },
+					},
+				],
+			},
+			{
+				type: 'group',
+				heading: 'Copies',
+				items: [
+					{
+						name: 'Add source properties',
+						desc: 'Add "source_vault", "source_path" and "transferred" properties to each copied note.',
+						control: { type: 'toggle', key: 'addSourceInfo' },
+					},
+					{
+						name: 'Overwrite existing files',
+						desc: 'Replace files that already exist in a target. If off, they are skipped and reported.',
+						control: { type: 'toggle', key: 'overwrite' },
+					},
+				],
+			},
+		];
+	}
 }

@@ -1,6 +1,6 @@
-import { Plugin } from 'obsidian';
+import { FileSystemAdapter, Plugin } from 'obsidian';
 import { addCommands, addMenuCommands } from './commands';
-import { DEFAULT_SETTINGS, SettingTab, VaultTransferSettings } from './settings';
+import { migrateSettings, SettingTab, unixNormalizePath, VaultTransferSettings } from './settings';
 
 export default class VaultTransferPlugin extends Plugin {
 	settings!: VaultTransferSettings;
@@ -14,8 +14,13 @@ export default class VaultTransferPlugin extends Plugin {
 		this.addSettingTab(new SettingTab(this.app, this));
 	}
 
+	currentVaultPath(): string {
+		const adapter = this.app.vault.adapter;
+		return adapter instanceof FileSystemAdapter ? unixNormalizePath(adapter.getBasePath()) : '';
+	}
+
 	async loadSettings() {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, (await this.loadData()) as Partial<VaultTransferSettings> | null);
+		this.settings = migrateSettings((await this.loadData()) as Record<string, unknown> | null);
 	}
 
 	async saveSettings() {

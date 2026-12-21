@@ -1,0 +1,15 @@
+.vault-transfer-picker .vault-transfer-targets {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	padding: 0 var(--size-4-3);
+	margin-bottom: var(--size-4-3);
+}
+
+.vault-transfer-picker .vault-transfer-targets .setting-item:first-child {
+	border-top: none;
+}
+
+.vault-transfer-hint {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}

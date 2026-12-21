@@ -1,100 +1,115 @@
-import { readdirSync } from 'fs';
-import { posix as path } from 'path';
-import { Menu, TAbstractFile, TFile, TFolder } from 'obsidian';
+import { Editor, Menu, TAbstractFile, TFile, TFolder } from 'obsidian';
 import type VaultTransferPlugin from './main';
-import { insertLinkToOtherVault, showErrorIfSettingsInvalid, transferFolder, transferNote } from './transfer';
-import { FolderSuggestModal, VaultSelectionModal } from './modals';
-import { unixNormalizePath } from './settings';
+import { FolderPromptModal, TargetChoiceModal, TargetPickerModal } from './modals';
+import { TargetVault } from './settings';
+import { insertLinks, transfer } from './transfer';
+import { showNotice } from './utils';
 
-export interface Folder {
-	absPath: string;
-	relPath: string;
+function requireTargets(plugin: VaultTransferPlugin): TargetVault[] | null {
+	if (plugin.settings.targets.length === 0) {
+		showNotice('Add a target vault first: Settings → Vault Transfer (local).');
+		return null;
+	}
+	return plugin.settings.targets;
+}
+
+/** Asks which vaults to use (skipped when there is only one), remembering the choice for next time. */
+async function chooseTargets(plugin: VaultTransferPlugin, items: TAbstractFile[]): Promise<TargetVault[] | null> {
+	const targets = requireTargets(plugin);
+	if (!targets) return null;
+	if (targets.length === 1) return targets;
+	const chosen = await new TargetPickerModal(plugin.app, plugin.settings, items).ask();
+	if (!chosen || chosen.length === 0) return null;
+	plugin.settings.lastSelected = chosen.map((target) => target.path);
+	await plugin.saveSettings();
+	return chosen;
+}
+
+async function transferItems(plugin: VaultTransferPlugin, items: TAbstractFile[], editor?: Editor) {
+	const targets = await chooseTargets(plugin, items);
+	if (!targets) return;
+	await transfer(plugin.app, {
+		items,
+		targets,
+		settings: plugin.settings,
+		editor,
+		askFolder: (target, item) => new FolderPromptModal(plugin.app, target, item).ask(),
+	});
+}
+
+async function transferToFolder(plugin: VaultTransferPlugin, items: TAbstractFile[]) {
+	const targets = requireTargets(plugin);
+	if (!targets) return;
+	const target = targets.length === 1 ? targets[0] : await new TargetChoiceModal(plugin.app, targets).ask();
+	if (!target) return;
+	const folder = await new FolderPromptModal(plugin.app, target, items.length === 1 ? (items[0] ?? null) : null).ask();
+	if (folder === null) return;
+	await transfer(plugin.app, {
+		items,
+		targets: [target],
+		settings: plugin.settings,
+		fixedFolder: folder,
+		askFolder: () => Promise.resolve(null),
+	});
 }
 
 export function addCommands(plugin: VaultTransferPlugin) {
 	plugin.addCommand({
-		id: 'transfer-note-to-vault-list',
-		name: 'Transfer current note to other vault: From list',
-		checkCallback: (checking) => {
-			if (!plugin.app.workspace.getActiveFile()) return false;
-			if (!checking) new VaultSelectionModal(plugin.app, plugin, plugin.settings.rootDirectory).open();
+		id: 'transfer-note-to-vault',
+		name: 'Transfer current note to other vaults',
+		editorCheckCallback: (checking, editor, ctx) => {
+			const file = ctx.file;
+			if (!file) return false;
+			if (!checking) void transferItems(plugin, [file], editor);
 			return true;
 		},
 	});
 
 	plugin.addCommand({
-		id: 'transfer-note-to-vault',
-		name: 'Transfer current note to other vault: From settings',
-		editorCheckCallback: (checking, editor, ctx) => {
-			const file = ctx.file;
+		id: 'transfer-note-to-folder',
+		name: 'Transfer current note to a folder in another vault',
+		checkCallback: (checking) => {
+			const file = plugin.app.workspace.getActiveFile();
 			if (!file) return false;
-			if (!checking) void transferNote(plugin.app, file, plugin.settings, { editor });
+			if (!checking) void transferToFolder(plugin, [file]);
 			return true;
 		},
 	});
 
 	plugin.addCommand({
 		id: 'insert-link-to-note-in-vault',
-		name: 'Insert link to current note in other vault',
+		name: 'Insert link to current note in other vaults',
 		editorCheckCallback: (checking, editor, ctx) => {
 			const file = ctx.file;
 			if (!file) return false;
-			if (!checking) insertLinkToOtherVault(editor, file, plugin.settings);
+			if (!checking) {
+				void chooseTargets(plugin, [file]).then((targets) => {
+					if (targets) insertLinks(editor, file, targets);
+				});
+			}
 			return true;
 		},
 	});
 }
 
-/** Every folder of the target vault (nested ones too), skipping hidden folders such as `.obsidian`. */
-function listTargetFolders(vaultRoot: string): Folder[] {
-	const folders: Folder[] = [];
-	const walk = (relDir: string) => {
-		for (const entry of readdirSync(path.join(vaultRoot, relDir), { withFileTypes: true })) {
-			if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
-			const relPath = relDir === '' ? entry.name : `${relDir}/${entry.name}`;
-			folders.push({ absPath: path.join(vaultRoot, relPath), relPath });
-			walk(relPath);
-		}
-	};
-	walk('');
-	return folders.sort((a, b) => a.relPath.localeCompare(b.relPath));
+function addTransferItems(plugin: VaultTransferPlugin, menu: Menu, items: TAbstractFile[]) {
+	const transferable = items.filter((item) => item instanceof TFile || item instanceof TFolder);
+	if (transferable.length === 0) return;
+	menu.addItem((item) => {
+		item.setSection('action')
+			.setTitle('Transfer to other vaults…')
+			.setIcon('folder-output')
+			.onClick(() => void transferItems(plugin, transferable));
+	});
+	menu.addItem((item) => {
+		item.setSection('action')
+			.setTitle('Transfer to a folder in another vault…')
+			.setIcon('folder-tree')
+			.onClick(() => void transferToFolder(plugin, transferable));
+	});
 }
 
-function transferFile(plugin: VaultTransferPlugin, file: TAbstractFile) {
-	if (file instanceof TFolder) {
-		void transferFolder(plugin.app, file, plugin.settings);
-	} else if (file instanceof TFile) {
-		void transferNote(plugin.app, file, plugin.settings);
-	}
-}
-
-function openFolderPicker(plugin: VaultTransferPlugin, file: TAbstractFile) {
-	if (showErrorIfSettingsInvalid(plugin.settings)) return;
-	const vaultRoot = unixNormalizePath(plugin.settings.outputVault);
-	const folders = listTargetFolders(vaultRoot);
-	folders.unshift({ absPath: vaultRoot, relPath: `${path.basename(vaultRoot)} (vault root)` });
-	folders.push({ absPath: '', relPath: 'Create new folder' });
-	new FolderSuggestModal(plugin, folders, file).open();
-}
-
-/**
- * Add a command under the file menu to transfer the current file or folder to another vault.
- * If a folder is selected, all files in the folder will be transferred.
- */
 export function addMenuCommands(plugin: VaultTransferPlugin) {
-	plugin.registerEvent(
-		plugin.app.workspace.on('file-menu', (menu, file) => {
-			menu.addItem((item) => {
-				item.setTitle('Vault transfer').setIcon('arrow-right-circle');
-				// setSubmenu() exists at runtime but is still missing from the public API types.
-				const submenu = (item as unknown as { setSubmenu: () => Menu }).setSubmenu();
-				submenu.addItem((subitem) => {
-					subitem.setTitle('Transfer').setIcon('arrow-right-circle').onClick(() => transferFile(plugin, file));
-				});
-				submenu.addItem((subitem) => {
-					subitem.setTitle('Transfer to...').setIcon('folder-output').onClick(() => openFolderPicker(plugin, file));
-				});
-			});
-		}),
-	);
+	plugin.registerEvent(plugin.app.workspace.on('file-menu', (menu, file) => addTransferItems(plugin, menu, [file])));
+	plugin.registerEvent(plugin.app.workspace.on('files-menu', (menu, files) => addTransferItems(plugin, menu, files)));
 }

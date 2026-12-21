@@ -19,30 +19,6 @@ export function normalizeTags(raw: unknown): string[] {
 }
 
 /**
- * Removes every run of path segments matching one of `remove` (case-insensitive),
- * so "Notes" strips the folder "Notes" but not "MyNotes".
- */
-export function removePathSegments(relativePath: string, remove: string[]): string {
-	let segments = relativePath.split('/').filter((segment) => segment.length > 0);
-	for (const entry of remove) {
-		const target = entry.split('/').filter((segment) => segment.length > 0).map((segment) => segment.toLowerCase());
-		if (target.length === 0) continue;
-		const kept: string[] = [];
-		for (let i = 0; i < segments.length; ) {
-			const window = segments.slice(i, i + target.length).map((segment) => segment.toLowerCase());
-			if (window.length === target.length && window.every((segment, j) => segment === target[j])) {
-				i += target.length;
-			} else {
-				kept.push(segments[i] as string);
-				i++;
-			}
-		}
-		segments = kept;
-	}
-	return segments.join('/');
-}
-
-/**
  * Builds an `obsidian://open` link; `encodeURIComponent` also escapes `#`, `&` and `?`,
  * which `encodeURI` leaves in place and which break the link.
  */
