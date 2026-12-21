@@ -13,12 +13,17 @@ export interface TargetVault {
 	defaultFolder: string;
 }
 
+export type TransferAction = 'copy' | 'move';
+export type MoveAction = 'link' | 'trash';
+
 export interface VaultTransferSettings {
 	targets: TargetVault[];
 	/** Paths of the targets ticked last time, so the picker starts with them. */
 	lastSelected: string[];
-	deleteOriginal: boolean; //takes precedence over createLink and tagToAssign
-	createLink: boolean;
+	/** What "Move" does with the original: replace a note with links to its copies, or trash it. */
+	moveAction: MoveAction;
+	/** The button Enter presses on the transfer screen: the action used last time. */
+	lastAction: TransferAction;
 	tagToAssign: string;
 	addSourceInfo: boolean;
 	overwrite: boolean; //if set to false => skip file if it already exists
@@ -31,8 +36,8 @@ export interface VaultTransferSettings {
 export const DEFAULT_SETTINGS: VaultTransferSettings = {
 	targets: [],
 	lastSelected: [],
-	deleteOriginal: false,
-	createLink: true,
+	moveAction: 'link',
+	lastAction: 'copy',
 	tagToAssign: '',
 	addSourceInfo: true,
 	overwrite: false,
@@ -48,7 +53,9 @@ export function migrateSettings(saved: Record<string, unknown> | null): VaultTra
 		const legacyFolder = typeof saved?.outputFolder === 'string' ? saved.outputFolder : '';
 		settings.targets = [{ path: unixNormalizePath(legacyVault), defaultFolder: normalizeFolder(legacyFolder) }];
 	}
-	for (const key of ['outputVault', 'outputFolder', 'rootDirectory', 'recreateTree', 'removePath', 'moveToSystemTrash']) {
+	// 2.0 had two toggles for the original; Copy and Move now choose per transfer.
+	if (saved && saved.moveAction === undefined && saved.deleteOriginal === true) settings.moveAction = 'trash';
+	for (const key of ['outputVault', 'outputFolder', 'rootDirectory', 'recreateTree', 'removePath', 'moveToSystemTrash', 'deleteOriginal', 'createLink']) {
 		delete (settings as unknown as Record<string, unknown>)[key];
 	}
 	return settings;
@@ -107,7 +114,7 @@ class AddVaultModal extends FuzzySuggestModal<VaultChoice> {
 	}
 }
 
-type ToggleKey = 'deleteOriginal' | 'createLink' | 'addSourceInfo' | 'overwrite';
+type ToggleKey = 'addSourceInfo' | 'overwrite';
 
 export class SettingTab extends PluginSettingTab {
 	constructor(
@@ -160,18 +167,18 @@ export class SettingTab extends PluginSettingTab {
 		if (folderOf) {
 			const target = settings.targets[Number(folderOf[1])];
 			if (target) target.defaultFolder = normalizeFolder(String(value));
+		} else if (key === 'moveAction') {
+			settings.moveAction = value === 'trash' ? 'trash' : 'link';
 		} else if (key === 'tagToAssign') {
 			settings.tagToAssign = String(value).trim().replace(/^#/, '');
 		} else {
 			settings[key as ToggleKey] = Boolean(value);
 		}
 		await this.plugin.saveSettings();
-		if (key === 'deleteOriginal') this.update();
 	}
 
 	getSettingDefinitions(): SettingDefinitionItem[] {
 		const settings = this.plugin.settings;
-		const keeping = () => !settings.deleteOriginal;
 		return [
 			{
 				type: 'list',
@@ -194,20 +201,13 @@ export class SettingTab extends PluginSettingTab {
 				heading: 'Original after transfer',
 				items: [
 					{
-						name: 'Delete original',
-						desc: 'Move the original to the trash once every chosen vault has a copy, following your "Deleted files" preference.',
-						control: { type: 'toggle', key: 'deleteOriginal' },
-					},
-					{
-						name: 'Replace with link',
-						desc: "Replace the original note's contents with links to its copies. Images and other files are never replaced.",
-						visible: keeping,
-						control: { type: 'toggle', key: 'createLink' },
+						name: 'When moving',
+						desc: 'What Move does with the original once every chosen vault has a copy. Copy always leaves the original in place.',
+						control: { type: 'dropdown', key: 'moveAction', options: { link: 'Replace note with links to the copies', trash: 'Move original to the trash' } },
 					},
 					{
 						name: 'Tag to assign',
-						desc: 'Added to the original note\'s "tags" property, without #. Leave empty for none.',
-						visible: keeping,
+						desc: 'Added to the "tags" property of originals that stay in this vault (after Copy, or Move with links), without #. Leave empty for none.',
 						control: { type: 'text', key: 'tagToAssign', placeholder: 'transferred' },
 					},
 				],

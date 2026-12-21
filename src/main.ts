@@ -12,7 +12,7 @@ export default class VaultTransferPlugin extends Plugin {
 		addCommands(this);
 		addMenuCommands(this);
 
-		this.addRibbonIcon('folder-output', 'Transfer current note to other vaults', () => {
+		this.addRibbonIcon('folder-output', 'Copy or move current note to other vaults', () => {
 			const file = this.app.workspace.getActiveFile();
 			if (file) void transferItems(this, [file], this.app.workspace.activeEditor?.editor);
 			else showNotice('Open a note to transfer it.');
