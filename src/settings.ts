@@ -14,16 +14,11 @@ export interface TargetVault {
 }
 
 export type TransferAction = 'copy' | 'move';
-export type MoveAction = 'link' | 'trash';
 
 export interface VaultTransferSettings {
 	targets: TargetVault[];
 	/** Paths of the targets ticked last time, so the picker starts with them. */
 	lastSelected: string[];
-	/** What "Move" does with the original: replace a note with links to its copies, or trash it. */
-	moveAction: MoveAction;
-	/** The button Enter presses on the transfer screen: the action used last time. */
-	lastAction: TransferAction;
 	tagToAssign: string;
 	addSourceInfo: boolean;
 	overwrite: boolean; //if set to false => skip file if it already exists
@@ -36,8 +31,6 @@ export interface VaultTransferSettings {
 export const DEFAULT_SETTINGS: VaultTransferSettings = {
 	targets: [],
 	lastSelected: [],
-	moveAction: 'link',
-	lastAction: 'copy',
 	tagToAssign: '',
 	addSourceInfo: true,
 	overwrite: false,
@@ -53,9 +46,8 @@ export function migrateSettings(saved: Record<string, unknown> | null): VaultTra
 		const legacyFolder = typeof saved?.outputFolder === 'string' ? saved.outputFolder : '';
 		settings.targets = [{ path: unixNormalizePath(legacyVault), defaultFolder: normalizeFolder(legacyFolder) }];
 	}
-	// 2.0 had two toggles for the original; Copy and Move now choose per transfer.
-	if (saved && saved.moveAction === undefined && saved.deleteOriginal === true) settings.moveAction = 'trash';
-	for (const key of ['outputVault', 'outputFolder', 'rootDirectory', 'recreateTree', 'removePath', 'moveToSystemTrash', 'deleteOriginal', 'createLink']) {
+	// Copy and Move on the transfer screen replaced every earlier setting about the original.
+	for (const key of ['outputVault', 'outputFolder', 'rootDirectory', 'recreateTree', 'removePath', 'moveToSystemTrash', 'deleteOriginal', 'createLink', 'moveAction', 'lastAction']) {
 		delete (settings as unknown as Record<string, unknown>)[key];
 	}
 	return settings;
@@ -167,8 +159,6 @@ export class SettingTab extends PluginSettingTab {
 		if (folderOf) {
 			const target = settings.targets[Number(folderOf[1])];
 			if (target) target.defaultFolder = normalizeFolder(String(value));
-		} else if (key === 'moveAction') {
-			settings.moveAction = value === 'trash' ? 'trash' : 'link';
 		} else if (key === 'tagToAssign') {
 			settings.tagToAssign = String(value).trim().replace(/^#/, '');
 		} else {
@@ -198,16 +188,11 @@ export class SettingTab extends PluginSettingTab {
 			},
 			{
 				type: 'group',
-				heading: 'Original after transfer',
+				heading: 'Original after Copy',
 				items: [
 					{
-						name: 'When moving',
-						desc: 'What Move does with the original once every chosen vault has a copy. Copy always leaves the original in place.',
-						control: { type: 'dropdown', key: 'moveAction', options: { link: 'Replace note with links to the copies', trash: 'Move original to the trash' } },
-					},
-					{
 						name: 'Tag to assign',
-						desc: 'Added to the "tags" property of originals that stay in this vault (after Copy, or Move with links), without #. Leave empty for none.',
+						desc: 'Added to the "tags" property of a copied original, without #. Leave empty for none. Move always sends the original to the trash.',
 						control: { type: 'text', key: 'tagToAssign', placeholder: 'transferred' },
 					},
 				],

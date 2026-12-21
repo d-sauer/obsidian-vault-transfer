@@ -5,18 +5,34 @@
 	margin-bottom: var(--size-4-3);
 }
 
+/* Every row reserves a 2px border so the highlight does not shift the layout. */
 .vault-transfer-row {
 	padding: var(--size-4-2) var(--size-4-3);
-	border-radius: var(--radius-s);
+	border: 2px solid transparent;
+	border-radius: var(--radius-m);
+	cursor: pointer;
 }
 
-.vault-transfer-targets .vault-transfer-row + .vault-transfer-row {
-	border-top: none;
+.vault-transfer-targets .vault-transfer-row + .vault-transfer-row,
+.vault-transfer-row.setting-item {
+	border-top: 2px solid transparent;
 }
 
-.vault-transfer-row.is-focused {
-	background-color: var(--background-modifier-hover);
-	box-shadow: inset 2px 0 0 var(--interactive-accent);
+.vault-transfer-row.is-checked {
+	background-color: color-mix(in srgb, var(--interactive-accent) 15%, transparent);
+}
+
+.vault-transfer-row.is-checked .setting-item-name {
+	color: var(--text-accent);
+}
+
+.vault-transfer-row.is-checked .setting-item-name::before {
+	content: "✓ ";
+}
+
+.vault-transfer-row.is-focused,
+.vault-transfer-row.is-focused.setting-item {
+	border-color: var(--interactive-accent);
 }
 
 .vault-transfer-picker .vault-transfer-targets .setting-item:first-child {
