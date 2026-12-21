@@ -47,6 +47,8 @@ This fork uses the plugin id `vault-transfer-local`, so Obsidian's community plu
 3. Copy or symlink `main.js`, `manifest.json` and `styles.css` into `<your vault>/.obsidian/plugins/vault-transfer-local/`.
 4. Enable "Vault Transfer (local)" under Settings → Community plugins.
 
+**Several vaults at once:** put one absolute vault path per line in `.local-vaults` (git ignores it), then run `npm run install-local`. It builds and copies the three files into each vault, and leaves each vault's plugin settings alone. You can also pass paths directly: `./scripts/install-local.sh "/path/to/Vault One" "/path/to/Vault Two"`. Add `--no-build` to skip the build.
+
 `npm run lint` runs Obsidian's official plugin lint rules.
 
 ## Current Limitations
