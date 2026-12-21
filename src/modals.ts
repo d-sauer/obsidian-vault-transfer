@@ -1,5 +1,5 @@
-import { App, FuzzySuggestModal, Modal, Setting, TAbstractFile } from 'obsidian';
-import { normalizeFolder, TargetVault, targetName, VaultTransferSettings } from './settings';
+import { App, ButtonComponent, FuzzySuggestModal, Modal, Scope, Setting, TAbstractFile, ToggleComponent } from 'obsidian';
+import { normalizeFolder, TargetVault, targetName, TransferAction, VaultTransferSettings } from './settings';
 import type { PlannedCopy } from './transfer';
 import { describePluginCopy, InstalledPlugin, PluginCopy } from './plugins';
 import { listVaultFolders } from './vaults';
@@ -129,29 +129,132 @@ abstract class PromiseModal<R> extends Modal {
 	}
 }
 
-function originalNote(settings: VaultTransferSettings): string {
-	if (settings.deleteOriginal) return 'The original is moved to the trash once every chosen vault has a copy.';
-	const parts = [settings.createLink ? 'replaced with links to the copies' : 'left as it is'];
-	if (settings.tagToAssign.trim() !== '') parts.push(`tagged “${settings.tagToAssign.trim()}”`);
-	return `The original is ${parts.join(' and ')}.`;
+function tagNote(settings: VaultTransferSettings): string {
+	const tag = settings.tagToAssign.trim();
+	return tag !== '' ? `, tagged “${tag}”` : '';
 }
 
-function addActionButtons(modal: Modal, settings: VaultTransferSettings, onConfirm: () => void, label?: string): { setDisabled: (disabled: boolean) => unknown } {
-	let confirmButton: { setDisabled: (disabled: boolean) => unknown } | null = null;
-	new Setting(modal.contentEl)
-		.setClass('vault-transfer-buttons')
-		.addButton((button) => button.setButtonText('Cancel').onClick(() => modal.close()))
-		.addButton((button) => {
-			confirmButton = button;
-			button.setButtonText(label ?? (settings.deleteOriginal ? 'Transfer and delete original' : 'Transfer')).onClick(onConfirm);
-			if (settings.deleteOriginal) button.setDestructive();
-			else button.setCta();
+/** One sentence per action saying what happens to the original, so the buttons never surprise. */
+function actionNote(settings: VaultTransferSettings, action: TransferAction): string {
+	if (action === 'copy') return `Copy: the original stays here${tagNote(settings)}.`;
+	if (settings.moveAction === 'trash') return 'Move: the original goes to the trash once every chosen vault has a copy.';
+	return `Move: once every chosen vault has a copy, the original note is replaced with links to the copies${tagNote(settings)}.`;
+}
+
+interface Row {
+	el: HTMLElement;
+	toggle: ToggleComponent;
+}
+
+/**
+ * Keyboard control for a list of toggle rows: ↑/↓ move the highlight, Space flips the highlighted
+ * toggle. Registered on the modal's scope, so it only acts while the modal is open.
+ */
+class ToggleRows {
+	private rows: Row[] = [];
+	private index = 0;
+
+	constructor(scope: Scope) {
+		scope.register([], 'ArrowDown', () => this.move(1));
+		scope.register([], 'ArrowUp', () => this.move(-1));
+		// A real click runs the toggle's own change handler, exactly like the mouse would.
+		const flip = () => {
+			this.rows[this.index]?.toggle.toggleEl.click();
+			return false;
+		};
+		scope.register([], ' ', flip);
+		scope.register([], 'Space', flip);
+	}
+
+	add(setting: Setting, toggle: ToggleComponent) {
+		const position = this.rows.length;
+		setting.settingEl.addClass('vault-transfer-row');
+		setting.settingEl.addEventListener('mouseenter', () => this.highlight(position));
+		this.rows.push({ el: setting.settingEl, toggle });
+		if (position === 0) this.highlight(0);
+	}
+
+	private move(delta: number): false {
+		if (this.rows.length > 0) this.highlight((this.index + delta + this.rows.length) % this.rows.length);
+		return false;
+	}
+
+	private highlight(position: number) {
+		this.rows[this.index]?.el.removeClass('is-focused');
+		this.index = position;
+		const row = this.rows[position];
+		row?.el.addClass('is-focused');
+		row?.el.scrollIntoView({ block: 'nearest' });
+	}
+}
+
+type ButtonHandle = { setDisabled: (disabled: boolean) => unknown };
+
+/**
+ * Copy and Move buttons (or a single confirm button for `only`). Enter runs the highlighted default,
+ * C and M pick an action directly; Esc and the close button cancel.
+ */
+function addActionButtons(modal: Modal, settings: VaultTransferSettings, run: (action: TransferAction) => void, only: TransferAction | null): ButtonHandle[] {
+	const actions: TransferAction[] = only ? [only] : ['copy', 'move'];
+	const preferred = only ?? settings.lastAction;
+	const buttons: ButtonComponent[] = [];
+	const enabled = () => buttons.length > 0 && !buttons[0]?.buttonEl.disabled;
+	const row = new Setting(modal.contentEl).setClass('vault-transfer-buttons');
+	if (only) row.addButton((button) => button.setButtonText('Cancel').onClick(() => modal.close()));
+	for (const action of actions) {
+		row.addButton((button) => {
+			buttons.push(button);
+			button.setButtonText(action === 'copy' ? 'Copy' : 'Move').onClick(() => run(action));
+			if (action === preferred) button.setCta();
+			if (action === 'move' && settings.moveAction === 'trash') button.setDestructive();
 		});
-	return confirmButton ?? { setDisabled: () => undefined };
+	}
+	const hint = modal.contentEl.createDiv({ cls: 'vault-transfer-keys' });
+	const keys: [string, string][] = [
+		['↑↓', 'navigate'],
+		['space', 'toggle'],
+		['↵', preferred === 'copy' ? 'copy' : 'move'],
+	];
+	if (!only) keys.push([preferred === 'copy' ? 'M' : 'C', preferred === 'copy' ? 'move' : 'copy']);
+	keys.push(['esc', 'cancel']);
+	for (const [key, purpose] of keys) {
+		const item = hint.createSpan({ cls: 'vault-transfer-key' });
+		item.createEl('kbd', { text: key });
+		item.appendText(` ${purpose}`);
+	}
+
+	modal.scope.register([], 'Enter', () => {
+		if (enabled()) run(preferred);
+		return false;
+	});
+	if (!only) {
+		modal.scope.register([], 'c', () => {
+			if (enabled()) run('copy');
+			return false;
+		});
+		modal.scope.register([], 'C', () => {
+			if (enabled()) run('copy');
+			return false;
+		});
+		modal.scope.register([], 'm', () => {
+			if (enabled()) run('move');
+			return false;
+		});
+		modal.scope.register([], 'M', () => {
+			if (enabled()) run('move');
+			return false;
+		});
+	}
+	return buttons;
+}
+
+export interface TargetChoice {
+	targets: TargetVault[];
+	action: TransferAction;
 }
 
 /** Checklist of target vaults for one transfer; starts with the vaults chosen last time. */
-export class TargetPickerModal extends PromiseModal<TargetVault[]> {
+export class TargetPickerModal extends PromiseModal<TargetChoice> {
 	private chosen: Set<string>;
 
 	constructor(
@@ -170,56 +273,70 @@ export class TargetPickerModal extends PromiseModal<TargetVault[]> {
 		const { contentEl, settings } = this;
 		this.modalEl.addClass('vault-transfer-picker');
 		const subject = this.items.length === 1 && this.items[0] ? describeItem(this.items[0]) : `${this.items.length} items`;
-		this.setTitle(this.purpose === 'link' ? `Link ${subject} to…` : `Transfer ${subject} to…`);
+		this.setTitle(this.purpose === 'link' ? `Link ${subject} to…` : `Copy or move ${subject} to…`);
 
+		const rows = new ToggleRows(this.scope);
 		const list = contentEl.createDiv({ cls: 'vault-transfer-targets' });
-		let confirm: { setDisabled: (disabled: boolean) => unknown } | null = null;
-		const refresh = () => confirm?.setDisabled(this.chosen.size === 0);
+		let buttons: ButtonHandle[] = [];
+		const refresh = () => buttons.forEach((button) => button.setDisabled(this.chosen.size === 0));
 
 		for (const target of settings.targets) {
-			new Setting(list)
+			const setting = new Setting(list)
 				.setName(targetName(target))
-				.setDesc(target.defaultFolder !== '' ? `${target.path} · default folder ${target.defaultFolder}` : target.path)
-				.addToggle((toggle) =>
-					toggle.setValue(this.chosen.has(target.path)).onChange((value) => {
-						if (value) this.chosen.add(target.path);
-						else this.chosen.delete(target.path);
-						refresh();
-					}),
-				);
+				.setDesc(target.defaultFolder !== '' ? `${target.path} · default folder ${target.defaultFolder}` : target.path);
+			setting.addToggle((toggle) => {
+				toggle.setValue(this.chosen.has(target.path)).onChange((value) => {
+					if (value) this.chosen.add(target.path);
+					else this.chosen.delete(target.path);
+					refresh();
+				});
+				rows.add(setting, toggle);
+			});
 		}
 
 		if (this.purpose === 'transfer') {
-			new Setting(contentEl)
-				.setName('Preview before transfer')
-				.setDesc('List every destination and conflict first; nothing is written until you confirm.')
-				.addToggle((toggle) =>
-					toggle.setValue(settings.preview).onChange((value) => {
-						settings.preview = value;
-					}),
-				);
-			contentEl.createEl('p', { text: originalNote(settings), cls: 'vault-transfer-hint' });
+			const preview = new Setting(contentEl).setName('Preview before transfer').setDesc('List every destination and conflict first; nothing is written until you confirm.');
+			preview.addToggle((toggle) => {
+				toggle.setValue(settings.preview).onChange((value) => {
+					settings.preview = value;
+				});
+				rows.add(preview, toggle);
+			});
+			const notes = contentEl.createDiv({ cls: 'vault-transfer-hint' });
+			notes.createDiv({ text: actionNote(settings, 'copy') });
+			notes.createDiv({ text: actionNote(settings, 'move') });
 		}
 
-		confirm = addActionButtons(
-			this,
-			settings,
-			() => {
-				this.settle(settings.targets.filter((target) => this.chosen.has(target.path)));
-				this.close();
-			},
-			this.purpose === 'link' ? 'Insert links' : undefined,
-		);
+		const done = (action: TransferAction) => {
+			this.settle({ targets: settings.targets.filter((target) => this.chosen.has(target.path)), action });
+			this.close();
+		};
+		if (this.purpose === 'link') {
+			const row = new Setting(contentEl).setClass('vault-transfer-buttons');
+			row.addButton((button) => button.setButtonText('Cancel').onClick(() => this.close()));
+			row.addButton((button) => {
+				buttons = [button];
+				button.setButtonText('Insert links').setCta().onClick(() => done('copy'));
+			});
+			this.scope.register([], 'Enter', () => {
+				if (this.chosen.size > 0) done('copy');
+				return false;
+			});
+		} else {
+			buttons = addActionButtons(this, settings, done, null);
+		}
 		refresh();
 	}
 }
 
 /** Shows what a transfer will write, per vault, before anything is copied. */
-export class PreviewModal extends PromiseModal<boolean> {
+export class PreviewModal extends PromiseModal<TransferAction> {
 	constructor(
 		app: App,
 		private settings: VaultTransferSettings,
 		private plan: PlannedCopy[],
+		/** The action chosen on the previous screen; null lets this screen offer both. */
+		private action: TransferAction | null,
 	) {
 		super(app);
 	}
@@ -230,9 +347,9 @@ export class PreviewModal extends PromiseModal<boolean> {
 	}
 
 	onOpen() {
-		const { contentEl, settings, plan } = this;
+		const { contentEl, settings, plan, action } = this;
 		this.modalEl.addClass('vault-transfer-preview');
-		this.setTitle('Preview transfer');
+		this.setTitle(action === 'copy' ? 'Preview copy' : action === 'move' ? 'Preview move' : 'Preview transfer');
 
 		const targets = [...new Set(plan.map((planned) => planned.target))];
 		const body = contentEl.createDiv({ cls: 'vault-transfer-preview-body' });
@@ -266,14 +383,22 @@ export class PreviewModal extends PromiseModal<boolean> {
 			}
 		}
 
+		const notes = contentEl.createDiv({ cls: 'vault-transfer-hint' });
+		for (const shown of action ? [action] : (['copy', 'move'] as TransferAction[])) {
+			notes.createDiv({ text: actionNote(settings, shown) });
+		}
 		const skipped = plan.some((planned) => planned.pathInVault === null || (planned.exists && !settings.overwrite));
-		const note = originalNote(settings) + (skipped && (settings.deleteOriginal || settings.createLink) ? ' Files that are skipped anywhere keep their original unchanged.' : '');
-		contentEl.createEl('p', { text: note, cls: 'vault-transfer-hint' });
+		if (skipped && action !== 'copy') notes.createDiv({ text: 'Files skipped in any vault keep their original unchanged.' });
 
-		addActionButtons(this, settings, () => {
-			this.settle(true);
-			this.close();
-		});
+		addActionButtons(
+			this,
+			settings,
+			(chosen) => {
+				this.settle(chosen);
+				this.close();
+			},
+			action,
+		);
 	}
 }
 
