@@ -16,11 +16,9 @@ export interface TransferRequest {
 	targets: TargetVault[];
 	settings: VaultTransferSettings;
 	askFolder: FolderPrompt;
-	/** Editor showing the note, so a link replacement keeps the cursor and undo history. */
-	editor?: Editor | null;
 	/** A folder the user already picked, used for every target instead of looking one up. */
 	fixedFolder?: string;
-	/** Copy leaves the original; Move links or trashes it, per settings.moveAction. Null: ask during confirm. */
+	/** Copy leaves the original; Move trashes it once every vault has its copy. Null: ask during confirm. */
 	action: TransferAction | null;
 	/** Shown the plan before anything is written; resolves to the action to run, or null to cancel. */
 	confirm?: (plan: PlannedCopy[], action: TransferAction | null) => Promise<TransferAction | null>;
@@ -179,21 +177,15 @@ function linkText(file: TFile, copies: Copy[]): string {
 		.join('\n');
 }
 
-/** Deletes, links or tags the original once every target has its copy; otherwise leaves it untouched. */
+/** Move trashes the original and Copy tags it, but only once every target has its copy. */
 async function finishOriginal(app: App, file: TFile, copies: Copy[], request: TransferRequest, action: TransferAction, deleteFile: boolean) {
-	const { settings } = request;
 	if (!copies.every((copy) => copy.outcome === 'copied')) return;
-	if (action === 'move' && settings.moveAction === 'trash') {
+	if (action === 'move') {
 		if (deleteFile) await app.fileManager.trashFile(file);
 		return;
 	}
 	if (file.extension !== 'md') return;
-	if (action === 'move') {
-		const link = linkText(file, copies);
-		if (request.editor && app.workspace.getActiveFile() === file) request.editor.setValue(link);
-		else await app.vault.modify(file, link);
-	}
-	const tag = settings.tagToAssign.trim();
+	const tag = request.settings.tagToAssign.trim();
 	if (tag !== '') await assignTag(app, file, tag);
 }
 
@@ -240,7 +232,6 @@ export async function transfer(app: App, request: TransferRequest): Promise<void
 	const plan = await planTransfer(app, request);
 	const action = request.confirm ? await request.confirm(plan, request.action) : request.action;
 	if (action === null) return;
-	const trashing = action === 'move' && request.settings.moveAction === 'trash';
 
 	const copies = new Map<TFile, Copy[]>();
 	const counts = new Map<TargetVault, Record<TransferOutcome, number>>(request.targets.map((target) => [target, { copied: 0, skipped: 0, failed: 0 }]));
@@ -258,7 +249,7 @@ export async function transfer(app: App, request: TransferRequest): Promise<void
 			const files = listFiles(item);
 			for (const file of files) await finishOriginal(app, file, copies.get(file) ?? [], request, action, false);
 			const complete = files.every((file) => (copies.get(file) ?? []).every((copy) => copy.outcome === 'copied'));
-			if (trashing && complete) await app.fileManager.trashFile(item);
+			if (action === 'move' && complete) await app.fileManager.trashFile(item);
 		} else if (item instanceof TFile) {
 			await finishOriginal(app, item, copies.get(item) ?? [], request, action, true);
 		}

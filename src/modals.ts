@@ -137,8 +137,7 @@ function tagNote(settings: VaultTransferSettings): string {
 /** One sentence per action saying what happens to the original, so the buttons never surprise. */
 function actionNote(settings: VaultTransferSettings, action: TransferAction): string {
 	if (action === 'copy') return `Copy: the original stays here${tagNote(settings)}.`;
-	if (settings.moveAction === 'trash') return 'Move: the original goes to the trash once every chosen vault has a copy.';
-	return `Move: once every chosen vault has a copy, the original note is replaced with links to the copies${tagNote(settings)}.`;
+	return 'Move: the original goes to the trash once every chosen vault has a copy.';
 }
 
 interface Row {
@@ -160,6 +159,7 @@ class ToggleRows {
 		// A real click runs the toggle's own change handler, exactly like the mouse would.
 		const flip = () => {
 			this.rows[this.index]?.toggle.toggleEl.click();
+			this.sync();
 			return false;
 		};
 		scope.register([], ' ', flip);
@@ -170,8 +170,18 @@ class ToggleRows {
 		const position = this.rows.length;
 		setting.settingEl.addClass('vault-transfer-row');
 		setting.settingEl.addEventListener('mouseenter', () => this.highlight(position));
+		setting.settingEl.addEventListener('click', () => {
+			this.highlight(position);
+			this.sync();
+		});
 		this.rows.push({ el: setting.settingEl, toggle });
 		if (position === 0) this.highlight(0);
+		this.sync();
+	}
+
+	/** Marks rows whose toggle is on, so a ticked vault reads as ticked in any theme. */
+	sync() {
+		for (const row of this.rows) row.el.toggleClass('is-checked', row.toggle.getValue());
 	}
 
 	private move(delta: number): false {
@@ -191,12 +201,12 @@ class ToggleRows {
 type ButtonHandle = { setDisabled: (disabled: boolean) => unknown };
 
 /**
- * Copy and Move buttons (or a single confirm button for `only`). Enter runs the highlighted default,
- * C and M pick an action directly; Esc and the close button cancel.
+ * Move and Copy buttons (or a single confirm button for `only`). Enter is Move, the usual case;
+ * C copies and M moves; Esc and the close button cancel.
  */
 function addActionButtons(modal: Modal, settings: VaultTransferSettings, run: (action: TransferAction) => void, only: TransferAction | null): ButtonHandle[] {
-	const actions: TransferAction[] = only ? [only] : ['copy', 'move'];
-	const preferred = only ?? settings.lastAction;
+	const actions: TransferAction[] = only ? [only] : ['move', 'copy'];
+	const preferred = only ?? 'move';
 	const buttons: ButtonComponent[] = [];
 	const enabled = () => buttons.length > 0 && !buttons[0]?.buttonEl.disabled;
 	const row = new Setting(modal.contentEl).setClass('vault-transfer-buttons');
@@ -206,7 +216,6 @@ function addActionButtons(modal: Modal, settings: VaultTransferSettings, run: (a
 			buttons.push(button);
 			button.setButtonText(action === 'copy' ? 'Copy' : 'Move').onClick(() => run(action));
 			if (action === preferred) button.setCta();
-			if (action === 'move' && settings.moveAction === 'trash') button.setDestructive();
 		});
 	}
 	const hint = modal.contentEl.createDiv({ cls: 'vault-transfer-keys' });
@@ -273,7 +282,7 @@ export class TargetPickerModal extends PromiseModal<TargetChoice> {
 		const { contentEl, settings } = this;
 		this.modalEl.addClass('vault-transfer-picker');
 		const subject = this.items.length === 1 && this.items[0] ? describeItem(this.items[0]) : `${this.items.length} items`;
-		this.setTitle(this.purpose === 'link' ? `Link ${subject} to…` : `Copy or move ${subject} to…`);
+		this.setTitle(this.purpose === 'link' ? `Link ${subject} to…` : `Transfer ${subject} to…`);
 
 		const rows = new ToggleRows(this.scope);
 		const list = contentEl.createDiv({ cls: 'vault-transfer-targets' });
