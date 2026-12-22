@@ -1,7 +1,7 @@
 import { Menu, TAbstractFile, TFile, TFolder } from 'obsidian';
 import type VaultTransferPlugin from './main';
 import { FolderPromptModal, PluginCopyModal, PreviewModal, TargetChoice, TargetChoiceModal, TargetPickerModal } from './modals';
-import { copyPlugin, listInstalledPlugins, planPluginCopies } from './plugins';
+import { copyPlugin, listInstalledPlugins, planPluginCopies, planPluginRemovals, removePlugins } from './plugins';
 import { TargetVault, targetName, TransferAction } from './settings';
 import { insertLinks, PlannedCopy, transfer } from './transfer';
 import { showNotice } from './utils';
@@ -67,16 +67,28 @@ async function copyPlugins(plugin: VaultTransferPlugin) {
 	if (!requireTargets(plugin)) return;
 	const configDir = plugin.app.vault.configDir;
 	const installed = listInstalledPlugins(plugin.currentVaultPath(), configDir);
-	const chosen = await new PluginCopyModal(plugin.app, plugin.settings, installed, (plugins, targets) => planPluginCopies(plugins, targets, configDir)).ask();
+	const chosen = await new PluginCopyModal(
+		plugin.app,
+		plugin.settings,
+		installed,
+		(plugins, targets) => planPluginCopies(plugins, targets, configDir),
+		(keep, targets) => planPluginRemovals(keep, targets, configDir),
+		plugin.manifest.id,
+	).ask();
 	await plugin.saveSettings();
-	if (!chosen || chosen.length === 0) return;
+	if (!chosen || (chosen.copies.length === 0 && chosen.removals.length === 0)) return;
 
 	const lines: string[] = [];
-	for (const target of [...new Set(chosen.map((copy) => copy.target))]) {
-		const copies = chosen.filter((copy) => copy.target === target);
+	for (const target of [...new Set([...chosen.copies, ...chosen.removals].map((change) => change.target))]) {
+		const copies = chosen.copies.filter((copy) => copy.target === target);
 		let copied = 0;
 		for (const copy of copies) if ((await copyPlugin(copy)) === 'copied') copied++;
-		lines.push(`${targetName(target)}: ${copied} of ${copies.length} plugins copied`);
+		const removals = chosen.removals.filter((removal) => removal.target === target);
+		const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ').replace(/:/g, '-');
+		const { removed } = await removePlugins(removals, configDir, stamp);
+		const parts = [`${copied} of ${copies.length} plugins copied`];
+		if (removals.length > 0) parts.push(`${removed} of ${removals.length} removed to .trash`);
+		lines.push(`${targetName(target)}: ${parts.join(', ')}`);
 	}
 	showNotice(lines.join('\n'));
 }

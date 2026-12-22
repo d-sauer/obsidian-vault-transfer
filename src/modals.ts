@@ -1,7 +1,7 @@
 import { App, ButtonComponent, FuzzySuggestModal, Modal, Scope, Setting, TAbstractFile, ToggleComponent } from 'obsidian';
 import { normalizeFolder, TargetVault, targetName, TransferAction, VaultTransferSettings } from './settings';
 import type { PlannedCopy } from './transfer';
-import { describePluginCopy, InstalledPlugin, PluginCopy } from './plugins';
+import { describePluginCopy, InstalledPlugin, PluginCopy, PluginRemoval } from './plugins';
 import { listVaultFolders } from './vaults';
 
 /**
@@ -411,17 +411,27 @@ export class PreviewModal extends PromiseModal<TransferAction> {
 	}
 }
 
-/** Chooses plugins and vaults, then shows per vault what each copy does, before anything is written. */
-export class PluginCopyModal extends PromiseModal<PluginCopy[]> {
+export interface PluginChanges {
+	copies: PluginCopy[];
+	removals: PluginRemoval[];
+}
+
+/** Chooses plugins and vaults, then shows per vault what each copy (and removal) does, before anything is written. */
+export class PluginCopyModal extends PromiseModal<PluginChanges> {
 	private chosenPlugins: Set<string>;
 	private chosenTargets: Set<string>;
 	private filter = '';
+	/** Never remembered: a clean-up has to be asked for every time. */
+	private removeOthers = false;
 
 	constructor(
 		app: App,
 		private settings: VaultTransferSettings,
 		private plugins: InstalledPlugin[],
 		private plan: (plugins: InstalledPlugin[], targets: TargetVault[]) => PluginCopy[],
+		private planRemovals: (keep: Set<string>, targets: TargetVault[]) => PluginRemoval[],
+		/** This plugin's own id: offered for removal like any other, but not ticked. */
+		private selfId: string,
 	) {
 		super(app);
 		const ids = new Set(plugins.map((plugin) => plugin.id));
@@ -489,6 +499,16 @@ export class PluginCopyModal extends PromiseModal<PluginCopy[]> {
 		}
 
 		new Setting(contentEl)
+			.setName('Remove other plugins from target vaults')
+			.setDesc('Destructive. Plugins in the chosen vaults that are not ticked above are moved to that vault\'s .trash, with their settings. Plugins you are copying stay as they are. You confirm every removal on the next screen.')
+			.setClass('vault-transfer-danger')
+			.addToggle((toggle) =>
+				toggle.setValue(this.removeOthers).onChange((value) => {
+					this.removeOthers = value;
+				}),
+			);
+
+		new Setting(contentEl)
 			.setClass('vault-transfer-buttons')
 			.addButton((button) => button.setButtonText('Cancel').onClick(() => this.close()))
 			.addButton((button) => {
@@ -501,20 +521,30 @@ export class PluginCopyModal extends PromiseModal<PluginCopy[]> {
 	private showReview() {
 		const { contentEl, settings } = this;
 		settings.lastPlugins = [...this.chosenPlugins];
+		const targets = settings.targets.filter((target) => this.chosenTargets.has(target.path));
 		const plan = this.plan(
 			this.plugins.filter((plugin) => this.chosenPlugins.has(plugin.id)),
-			settings.targets.filter((target) => this.chosenTargets.has(target.path)),
+			targets,
 		);
 		// New installs and upgrades are what the user asked for; same or newer versions need an explicit yes.
 		const selected = new Set(plan.filter((copy) => copy.status === 'new' || copy.status === 'upgrade'));
+		const removals = this.removeOthers ? this.planRemovals(this.chosenPlugins, targets) : [];
+		const removing = new Set(removals.filter((removal) => removal.plugin.id !== this.selfId));
 
 		contentEl.empty();
 		this.setTitle('Review plugin copies');
 		const body = contentEl.createDiv({ cls: 'vault-transfer-preview-body' });
 		let confirm: { setDisabled: (disabled: boolean) => unknown } | null = null;
-		const refresh = () => confirm?.setDisabled(selected.size === 0);
+		let confirmButton: ButtonComponent | null = null;
+		const refresh = () => {
+			confirm?.setDisabled(selected.size === 0 && removing.size === 0);
+			if (!confirmButton) return;
+			confirmButton.setButtonText(removing.size > 0 ? `Copy and remove ${removing.size} plugin${removing.size === 1 ? '' : 's'}` : 'Copy plugins');
+			if (removing.size > 0) confirmButton.removeCta().setDestructive();
+			else confirmButton.removeDestructive().setCta();
+		};
 
-		for (const target of [...new Set(plan.map((copy) => copy.target))]) {
+		for (const target of targets) {
 			const section = body.createDiv({ cls: 'vault-transfer-preview-vault' });
 			section.createDiv({ cls: 'vault-transfer-preview-header' }).createSpan({ text: targetName(target), cls: 'vault-transfer-preview-name' });
 			for (const copy of plan.filter((entry) => entry.target === target)) {
@@ -530,10 +560,35 @@ export class PluginCopyModal extends PromiseModal<PluginCopy[]> {
 						}),
 					);
 			}
+			const targetRemovals = removals.filter((removal) => removal.target === target);
+			if (this.removeOthers) {
+				section.createDiv({
+					text: targetRemovals.length > 0 ? 'Remove (not in your list); untick any to keep:' : 'Nothing to remove.',
+					cls: 'vault-transfer-remove-heading',
+				});
+			}
+			for (const removal of targetRemovals) {
+				const isSelf = removal.plugin.id === this.selfId;
+				const row = new Setting(section)
+					.setName(removal.plugin.name)
+					.setDesc(`${removal.plugin.id} · ${removal.plugin.version}${isSelf ? ' · this plugin, kept unless you tick it' : ''}`)
+					.setClass('vault-transfer-plugin-remove');
+				row.settingEl.toggleClass('is-removing', removing.has(removal));
+				row.addToggle((toggle) =>
+					toggle.setValue(removing.has(removal)).onChange((value) => {
+						if (value) removing.add(removal);
+						else removing.delete(removal);
+						row.settingEl.toggleClass('is-removing', value);
+						refresh();
+					}),
+				);
+			}
 		}
 
 		contentEl.createEl('p', {
-			text: 'If a target vault is open in another window, reload it to load the copied plugins.',
+			text: removals.length > 0
+				? 'Removed plugins go to each vault\'s .trash folder, so you can restore them. If a target vault is open in another window, reload it afterwards.'
+				: 'If a target vault is open in another window, reload it to load the copied plugins.',
 			cls: 'vault-transfer-hint',
 		});
 
@@ -542,8 +597,9 @@ export class PluginCopyModal extends PromiseModal<PluginCopy[]> {
 			.addButton((button) => button.setButtonText('Back').onClick(() => this.showChoice()))
 			.addButton((button) => {
 				confirm = button;
-				button.setButtonText('Copy plugins').setCta().onClick(() => {
-					this.settle(plan.filter((copy) => selected.has(copy)));
+				confirmButton = button;
+				button.onClick(() => {
+					this.settle({ copies: plan.filter((copy) => selected.has(copy)), removals: removals.filter((removal) => removing.has(removal)) });
 					this.close();
 				});
 			});
