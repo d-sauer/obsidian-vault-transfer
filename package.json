@@ -1,6 +1,6 @@
 {
 	"name": "vault-transfer",
-	"version": "2.4.0",
+	"version": "2.5.0",
 	"description": "Copies a note, and pastes it into another vault.",
 	"main": "main.js",
 	"type": "module",

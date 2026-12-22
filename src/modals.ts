@@ -423,6 +423,8 @@ export class PluginCopyModal extends PromiseModal<PluginChanges> {
 	private filter = '';
 	/** Never remembered: a clean-up has to be asked for every time. */
 	private removeOthers = false;
+	/** Set while the review is showing, so ←/→ switch its vault tabs. */
+	private stepTab: ((step: number) => void) | null = null;
 
 	constructor(
 		app: App,
@@ -442,11 +444,20 @@ export class PluginCopyModal extends PromiseModal<PluginChanges> {
 
 	onOpen() {
 		this.modalEl.addClass('vault-transfer-picker', 'vault-transfer-plugins');
+		this.scope.register([], 'ArrowRight', () => {
+			this.stepTab?.(1);
+			return this.stepTab === null;
+		});
+		this.scope.register([], 'ArrowLeft', () => {
+			this.stepTab?.(-1);
+			return this.stepTab === null;
+		});
 		this.showChoice();
 	}
 
 	private showChoice() {
 		const { contentEl, settings } = this;
+		this.stepTab = null;
 		contentEl.empty();
 		this.setTitle('Copy plugins to other vaults');
 		contentEl.createEl('p', {
@@ -457,16 +468,31 @@ export class PluginCopyModal extends PromiseModal<PluginChanges> {
 		let next: { setDisabled: (disabled: boolean) => unknown } | null = null;
 		const refresh = () => next?.setDisabled(this.chosenPlugins.size === 0 || this.chosenTargets.size === 0);
 
-		new Setting(contentEl).setName('Plugins').setHeading().addSearch((search) =>
-			search.setPlaceholder('Filter').setValue(this.filter).onChange((value) => {
-				this.filter = value.toLowerCase();
-				renderPlugins();
-			}),
-		);
+		const shownPlugins = () => this.plugins.filter((plugin) => plugin.name.toLowerCase().includes(this.filter) || plugin.id.includes(this.filter));
+		/** Acts on the filtered list only, so "filter, then All" picks exactly what is visible. */
+		const tickShown = (value: boolean) => {
+			for (const plugin of shownPlugins()) {
+				if (value) this.chosenPlugins.add(plugin.id);
+				else this.chosenPlugins.delete(plugin.id);
+			}
+			renderPlugins();
+			refresh();
+		};
+		new Setting(contentEl)
+			.setName('Plugins')
+			.setHeading()
+			.addSearch((search) =>
+				search.setPlaceholder('Filter').setValue(this.filter).onChange((value) => {
+					this.filter = value.toLowerCase();
+					renderPlugins();
+				}),
+			)
+			.addButton((button) => button.setButtonText('All').setTooltip('Tick every plugin shown').onClick(() => tickShown(true)))
+			.addButton((button) => button.setButtonText('None').setTooltip('Untick every plugin shown').onClick(() => tickShown(false)));
 		const pluginList = contentEl.createDiv({ cls: 'vault-transfer-targets vault-transfer-scroll' });
 		const renderPlugins = () => {
 			pluginList.empty();
-			const shown = this.plugins.filter((plugin) => plugin.name.toLowerCase().includes(this.filter) || plugin.id.includes(this.filter));
+			const shown = shownPlugins();
 			if (shown.length === 0) pluginList.createEl('p', { text: this.plugins.length === 0 ? 'No community plugins installed in this vault.' : 'No plugin matches.', cls: 'vault-transfer-hint' });
 			for (const plugin of shown) {
 				new Setting(pluginList)
@@ -526,17 +552,20 @@ export class PluginCopyModal extends PromiseModal<PluginChanges> {
 			this.plugins.filter((plugin) => this.chosenPlugins.has(plugin.id)),
 			targets,
 		);
-		// New installs and upgrades are what the user asked for; same or newer versions need an explicit yes.
-		const selected = new Set(plan.filter((copy) => copy.status === 'new' || copy.status === 'upgrade'));
+		// Ticking a plugin on the first screen is the yes; only a downgrade needs a second one.
+		const selected = new Set(plan.filter((copy) => copy.status !== 'newer'));
 		const removals = this.removeOthers ? this.planRemovals(this.chosenPlugins, targets) : [];
 		const removing = new Set(removals.filter((removal) => removal.plugin.id !== this.selfId));
 
 		contentEl.empty();
-		this.setTitle('Review plugin copies');
+		this.setTitle('Review plugin changes');
+		const tabBar = contentEl.createDiv({ cls: 'vault-transfer-tabs' });
 		const body = contentEl.createDiv({ cls: 'vault-transfer-preview-body' });
 		let confirm: { setDisabled: (disabled: boolean) => unknown } | null = null;
 		let confirmButton: ButtonComponent | null = null;
+		const tabRefreshers: (() => void)[] = [];
 		const refresh = () => {
+			tabRefreshers.forEach((update) => update());
 			confirm?.setDisabled(selected.size === 0 && removing.size === 0);
 			if (!confirmButton) return;
 			confirmButton.setButtonText(removing.size > 0 ? `Copy and remove ${removing.size} plugin${removing.size === 1 ? '' : 's'}` : 'Copy plugins');
@@ -544,46 +573,104 @@ export class PluginCopyModal extends PromiseModal<PluginChanges> {
 			else confirmButton.removeDestructive().setCta();
 		};
 
-		for (const target of targets) {
-			const section = body.createDiv({ cls: 'vault-transfer-preview-vault' });
-			section.createDiv({ cls: 'vault-transfer-preview-header' }).createSpan({ text: targetName(target), cls: 'vault-transfer-preview-name' });
-			for (const copy of plan.filter((entry) => entry.target === target)) {
-				new Setting(section)
-					.setName(copy.plugin.name)
-					.setDesc(describePluginCopy(copy))
-					.setClass(`vault-transfer-plugin-${copy.status}`)
-					.addToggle((toggle) =>
-						toggle.setValue(selected.has(copy)).onChange((value) => {
-							if (value) selected.add(copy);
-							else selected.delete(copy);
-							refresh();
-						}),
-					);
+		/** A titled list whose header toggle ticks or unticks every row in it. */
+		const addGroup = <T,>(
+			parent: HTMLElement,
+			title: string,
+			items: T[],
+			chosen: Set<T>,
+			row: (item: T, setting: Setting) => void,
+			danger = false,
+		) => {
+			const toggles: ToggleComponent[] = [];
+			let all: ToggleComponent | null = null;
+			let syncing = false;
+			const syncAll = () => {
+				syncing = true;
+				all?.setValue(items.length > 0 && items.every((item) => chosen.has(item)));
+				syncing = false;
+			};
+			const header = new Setting(parent).setName(title).setHeading().setClass('vault-transfer-group-header');
+			if (danger) header.settingEl.addClass('vault-transfer-danger');
+			if (items.length === 0) {
+				header.setDesc('Nothing here.');
+				return;
 			}
-			const targetRemovals = removals.filter((removal) => removal.target === target);
-			if (this.removeOthers) {
-				section.createDiv({
-					text: targetRemovals.length > 0 ? 'Remove (not in your list); untick any to keep:' : 'Nothing to remove.',
-					cls: 'vault-transfer-remove-heading',
+			header.setDesc('Toggle to tick or untick the whole list.').addToggle((toggle) => {
+				all = toggle;
+				toggle.onChange((value) => {
+					if (syncing) return;
+					items.forEach((item, index) => {
+						if (value) chosen.add(item);
+						else chosen.delete(item);
+						toggles[index]?.setValue(value);
+					});
+					refresh();
 				});
-			}
-			for (const removal of targetRemovals) {
-				const isSelf = removal.plugin.id === this.selfId;
-				const row = new Setting(section)
-					.setName(removal.plugin.name)
-					.setDesc(`${removal.plugin.id} · ${removal.plugin.version}${isSelf ? ' · this plugin, kept unless you tick it' : ''}`)
-					.setClass('vault-transfer-plugin-remove');
-				row.settingEl.toggleClass('is-removing', removing.has(removal));
-				row.addToggle((toggle) =>
-					toggle.setValue(removing.has(removal)).onChange((value) => {
-						if (value) removing.add(removal);
-						else removing.delete(removal);
-						row.settingEl.toggleClass('is-removing', value);
+			});
+			for (const item of items) {
+				const setting = new Setting(parent);
+				row(item, setting);
+				setting.addToggle((toggle) => {
+					toggles.push(toggle);
+					toggle.setValue(chosen.has(item)).onChange((value) => {
+						if (value) chosen.add(item);
+						else chosen.delete(item);
+						setting.settingEl.toggleClass('is-removing', danger && value);
+						syncAll();
 						refresh();
-					}),
+					});
+				});
+				setting.settingEl.toggleClass('is-removing', danger && chosen.has(item));
+			}
+			syncAll();
+		};
+
+		const panels: HTMLElement[] = [];
+		const tabs: HTMLElement[] = [];
+		const show = (index: number) => {
+			panels.forEach((panel, i) => panel.toggleClass('is-hidden', i !== index));
+			tabs.forEach((tab, i) => tab.toggleClass('is-active', i === index));
+		};
+		targets.forEach((target, index) => {
+			const copies = plan.filter((copy) => copy.target === target);
+			const targetRemovals = removals.filter((removal) => removal.target === target);
+			const tab = tabBar.createEl('button', { cls: 'vault-transfer-tab' });
+			tab.addEventListener('click', () => show(index));
+			tabs.push(tab);
+			tabRefreshers.push(() => {
+				const copying = copies.filter((copy) => selected.has(copy)).length;
+				const removingHere = targetRemovals.filter((removal) => removing.has(removal)).length;
+				tab.setText(`${targetName(target)} · ${copying} copy${this.removeOthers ? ` · ${removingHere} remove` : ''}`);
+			});
+
+			const panel = body.createDiv({ cls: 'vault-transfer-preview-vault' });
+			panels.push(panel);
+			addGroup(panel, `Copy to ${targetName(target)}`, copies, selected, (copy, setting) =>
+				setting.setName(copy.plugin.name).setDesc(describePluginCopy(copy)).setClass(`vault-transfer-plugin-${copy.status}`),
+			);
+			if (this.removeOthers) {
+				addGroup(
+					panel,
+					`Remove from ${targetName(target)} (not in your list)`,
+					targetRemovals,
+					removing,
+					(removal, setting) => {
+						const isSelf = removal.plugin.id === this.selfId;
+						setting
+							.setName(removal.plugin.name)
+							.setDesc(`${removal.plugin.id} · ${removal.plugin.version}${isSelf ? ' · this plugin, kept unless you tick it' : ''}`)
+							.setClass('vault-transfer-plugin-remove');
+					},
+					true,
 				);
 			}
-		}
+		});
+		this.stepTab = (step) => {
+			const current = tabs.findIndex((tab) => tab.hasClass('is-active'));
+			show(Math.min(Math.max(current + step, 0), tabs.length - 1));
+		};
+		show(0);
 
 		contentEl.createEl('p', {
 			text: removals.length > 0

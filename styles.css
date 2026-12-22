@@ -171,3 +171,40 @@
 	text-decoration: line-through;
 	text-decoration-color: var(--text-error);
 }
+
+.vault-transfer-tabs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-4-1);
+	margin-bottom: var(--size-4-2);
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.vault-transfer-tab {
+	border-radius: var(--radius-s) var(--radius-s) 0 0;
+	box-shadow: none;
+	background: transparent;
+	color: var(--text-muted);
+	border-bottom: 2px solid transparent;
+}
+
+.vault-transfer-tab.is-active {
+	color: var(--text-normal);
+	border-bottom-color: var(--interactive-accent);
+	font-weight: var(--font-semibold);
+}
+
+.vault-transfer-preview-vault.is-hidden {
+	display: none;
+}
+
+.vault-transfer-group-header {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	background: var(--background-primary);
+}
+
+.vault-transfer-group-header.vault-transfer-danger .setting-item-name {
+	color: var(--text-error);
+}
