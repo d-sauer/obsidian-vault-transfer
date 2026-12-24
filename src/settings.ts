@@ -26,7 +26,11 @@ export interface VaultTransferSettings {
 	lastPlugins: string[];
 	/** Last state of the transfer screen's preview toggle. */
 	preview: boolean;
+	/** Order of the plugin lists in "Copy plugins to other vaults". */
+	pluginSort: PluginSort;
 }
+
+export type PluginSort = 'name' | 'updated';
 
 export const DEFAULT_SETTINGS: VaultTransferSettings = {
 	targets: [],
@@ -36,6 +40,7 @@ export const DEFAULT_SETTINGS: VaultTransferSettings = {
 	overwrite: false,
 	preview: false,
 	lastPlugins: [],
+	pluginSort: 'name',
 };
 
 /** Settings saved by 1.3.0 had one output vault and folder; carry them over as the first target. */
