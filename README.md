@@ -32,11 +32,11 @@ A folder keeps its subfolders. Images and other files a note embeds or links to 
 
 ### Copy plugins to other vaults
 
-Run **Copy plugins to other vaults** from the command palette, tick plugins and vaults, then review what happens in each vault: a new install, an upgrade (old → new version), the same version, or a newer version already there. New installs and upgrades are ticked; the others only copy if you tick them.
+Run **Copy plugins to other vaults** from the command palette, tick plugins (**All** and **None** act on the filtered list) and vaults, then review. The review has one tab per vault (←/→ switch tabs), each showing what it will copy and remove. The **Copy to …** list says for each plugin whether it is a new install, an upgrade (old → new version), the same version, or a newer version already there. Everything you ticked starts ticked, except a plugin the vault already has in a newer version, which is only downgraded if you tick it. Each list's header toggle ticks or unticks the whole list.
 
 Only `main.js`, `manifest.json` and `styles.css` are copied. A plugin's settings and data (`data.json`) never leave this vault, and the target's list of enabled plugins is not touched: a new plugin arrives turned off, and an upgraded one stays on or off as it was. A vault that is open in another window loads the copied plugins after a reload.
 
-**Clean up target vaults:** turn on **Remove other plugins from target vaults** to also remove plugins from the chosen vaults that are not ticked in your list, for example experiments. The review screen then lists, per vault, every plugin that would be removed; untick any you want to keep (this plugin itself is listed but unticked). Plugins you are copying are never removed or reinstalled, so their settings stay. Removed plugins are moved, with their settings, into that vault's `.trash/removed-plugins <date>` folder and dropped from its list of enabled plugins. The option is off every time you open the screen.
+**Clean up target vaults:** turn on **Remove other plugins from target vaults** to also remove plugins from the chosen vaults that are not ticked in your list, for example experiments. Each vault's tab then has a red **Remove from …** list of every plugin that would be removed; untick any you want to keep (this plugin itself is listed but unticked). Plugins you are copying are never removed or reinstalled, so their settings stay. Removed plugins are moved, with their settings, into that vault's `.trash/removed-plugins <date>` folder and dropped from its list of enabled plugins. The option is off every time you open the screen.
 
 **Insert link to current note in other vaults** inserts links without copying, for notes that already exist in the other vaults.
 
