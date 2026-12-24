@@ -1,7 +1,7 @@
-import { existsSync, readdirSync, readFileSync } from 'fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
 import { copyFile, mkdir, readFile, rename, writeFile } from 'fs/promises';
 import { posix as path } from 'path';
-import { TargetVault, targetName } from './settings';
+import { PluginSort, TargetVault, targetName } from './settings';
 import { showNotice } from './utils';
 
 /** The files a community plugin release ships; `data.json` (its settings and data) is never among them. */
@@ -13,6 +13,8 @@ export interface InstalledPlugin {
 	version: string;
 	/** Absolute path of the plugin's folder. */
 	dir: string;
+	/** When this vault last got a new release of the plugin (its code file's modification time), in ms. */
+	updated: number | null;
 }
 
 export type PluginStatus = 'new' | 'upgrade' | 'same' | 'newer';
@@ -22,17 +24,45 @@ export interface PluginCopy {
 	target: TargetVault;
 	status: PluginStatus;
 	targetVersion: string | null;
+	/** When the target last got a release of this plugin, if it has one. */
+	targetUpdated: number | null;
 	/** Folder the plugin goes to in the target; an existing install keeps its folder. */
 	destinationDir: string;
 }
 
 export type PluginCopyOutcome = 'copied' | 'failed';
 
+/** Obsidian and this plugin rewrite main.js on every install or update, while data.json changes with settings, so main.js dates the release. */
+function lastUpdated(dir: string): number | null {
+	for (const name of ['main.js', 'manifest.json']) {
+		try {
+			return statSync(path.join(dir, name)).mtimeMs;
+		} catch {
+			// Try the next file; a plugin without main.js is broken but still listed by its manifest.
+		}
+	}
+	return null;
+}
+
+/** Newest first for 'updated', with undated plugins last; name order breaks ties. */
+export function sortPlugins<T>(items: T[], sort: PluginSort, plugin: (item: T) => InstalledPlugin): T[] {
+	return [...items].sort((a, b) => {
+		const left = plugin(a);
+		const right = plugin(b);
+		if (sort === 'updated' && left.updated !== right.updated) return (right.updated ?? -Infinity) - (left.updated ?? -Infinity);
+		return left.name.localeCompare(right.name);
+	});
+}
+
+export function formatUpdated(updated: number | null): string {
+	return updated === null ? 'update date unknown' : new Date(updated).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
 function readManifest(dir: string): InstalledPlugin | null {
 	try {
 		const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as Record<string, unknown>;
 		if (typeof manifest.id !== 'string' || typeof manifest.version !== 'string') return null;
-		return { id: manifest.id, name: typeof manifest.name === 'string' ? manifest.name : manifest.id, version: manifest.version, dir };
+		return { id: manifest.id, name: typeof manifest.name === 'string' ? manifest.name : manifest.id, version: manifest.version, dir, updated: lastUpdated(dir) };
 	} catch {
 		return null;
 	}
@@ -85,6 +115,7 @@ export function planPluginCopies(plugins: InstalledPlugin[], targets: TargetVaul
 				target,
 				status: !existing ? 'new' : order > 0 ? 'upgrade' : order === 0 ? 'same' : 'newer',
 				targetVersion: existing?.version ?? null,
+				targetUpdated: existing?.updated ?? null,
 				destinationDir: existing?.dir ?? path.join(target.path, configDir, 'plugins', path.basename(plugin.dir)),
 			});
 		}
@@ -112,15 +143,17 @@ export async function copyPlugin(copy: PluginCopy): Promise<PluginCopyOutcome> {
 }
 
 export function describePluginCopy(copy: PluginCopy): string {
+	const here = `here since ${formatUpdated(copy.plugin.updated)}`;
+	const there = `${targetName(copy.target)} since ${formatUpdated(copy.targetUpdated)}`;
 	switch (copy.status) {
 		case 'new':
-			return `new, will be installed turned off in ${targetName(copy.target)}`;
+			return `new, will be installed turned off in ${targetName(copy.target)} · ${here}`;
 		case 'upgrade':
-			return `upgrade ${copy.targetVersion ?? '?'} → ${copy.plugin.version}`;
+			return `upgrade ${copy.targetVersion ?? '?'} → ${copy.plugin.version} · ${there} · ${here}`;
 		case 'same':
-			return `same version ${copy.plugin.version}`;
+			return `same version ${copy.plugin.version} · ${there}`;
 		case 'newer':
-			return `${targetName(copy.target)} has newer ${copy.targetVersion ?? '?'}`;
+			return `${targetName(copy.target)} has newer ${copy.targetVersion ?? '?'} · ${there}`;
 	}
 }
 

@@ -1,7 +1,7 @@
 import { App, ButtonComponent, FuzzySuggestModal, Modal, Scope, Setting, TAbstractFile, ToggleComponent } from 'obsidian';
 import { normalizeFolder, TargetVault, targetName, TransferAction, VaultTransferSettings } from './settings';
 import type { PlannedCopy } from './transfer';
-import { describePluginCopy, InstalledPlugin, PluginCopy, PluginRemoval } from './plugins';
+import { describePluginCopy, formatUpdated, InstalledPlugin, PluginCopy, PluginRemoval, sortPlugins } from './plugins';
 import { listVaultFolders } from './vaults';
 
 /**
@@ -468,7 +468,12 @@ export class PluginCopyModal extends PromiseModal<PluginChanges> {
 		let next: { setDisabled: (disabled: boolean) => unknown } | null = null;
 		const refresh = () => next?.setDisabled(this.chosenPlugins.size === 0 || this.chosenTargets.size === 0);
 
-		const shownPlugins = () => this.plugins.filter((plugin) => plugin.name.toLowerCase().includes(this.filter) || plugin.id.includes(this.filter));
+		const shownPlugins = () =>
+			sortPlugins(
+				this.plugins.filter((plugin) => plugin.name.toLowerCase().includes(this.filter) || plugin.id.includes(this.filter)),
+				settings.pluginSort,
+				(plugin) => plugin,
+			);
 		/** Acts on the filtered list only, so "filter, then All" picks exactly what is visible. */
 		const tickShown = (value: boolean) => {
 			for (const plugin of shownPlugins()) {
@@ -487,6 +492,16 @@ export class PluginCopyModal extends PromiseModal<PluginChanges> {
 					renderPlugins();
 				}),
 			)
+			.addDropdown((dropdown) =>
+				dropdown
+					.addOption('name', 'By name')
+					.addOption('updated', 'Recently updated')
+					.setValue(settings.pluginSort)
+					.onChange((value) => {
+						settings.pluginSort = value === 'updated' ? 'updated' : 'name';
+						renderPlugins();
+					}),
+			)
 			.addButton((button) => button.setButtonText('All').setTooltip('Tick every plugin shown').onClick(() => tickShown(true)))
 			.addButton((button) => button.setButtonText('None').setTooltip('Untick every plugin shown').onClick(() => tickShown(false)));
 		const pluginList = contentEl.createDiv({ cls: 'vault-transfer-targets vault-transfer-scroll' });
@@ -497,7 +512,7 @@ export class PluginCopyModal extends PromiseModal<PluginChanges> {
 			for (const plugin of shown) {
 				new Setting(pluginList)
 					.setName(plugin.name)
-					.setDesc(`${plugin.id} · ${plugin.version}`)
+					.setDesc(`${plugin.id} · ${plugin.version} · updated ${formatUpdated(plugin.updated)}`)
 					.addToggle((toggle) =>
 						toggle.setValue(this.chosenPlugins.has(plugin.id)).onChange((value) => {
 							if (value) this.chosenPlugins.add(plugin.id);
@@ -633,8 +648,8 @@ export class PluginCopyModal extends PromiseModal<PluginChanges> {
 			tabs.forEach((tab, i) => tab.toggleClass('is-active', i === index));
 		};
 		targets.forEach((target, index) => {
-			const copies = plan.filter((copy) => copy.target === target);
-			const targetRemovals = removals.filter((removal) => removal.target === target);
+			const copies = sortPlugins(plan.filter((copy) => copy.target === target), settings.pluginSort, (copy) => copy.plugin);
+			const targetRemovals = sortPlugins(removals.filter((removal) => removal.target === target), settings.pluginSort, (removal) => removal.plugin);
 			const tab = tabBar.createEl('button', { cls: 'vault-transfer-tab' });
 			tab.addEventListener('click', () => show(index));
 			tabs.push(tab);
@@ -659,7 +674,7 @@ export class PluginCopyModal extends PromiseModal<PluginChanges> {
 						const isSelf = removal.plugin.id === this.selfId;
 						setting
 							.setName(removal.plugin.name)
-							.setDesc(`${removal.plugin.id} · ${removal.plugin.version}${isSelf ? ' · this plugin, kept unless you tick it' : ''}`)
+							.setDesc(`${removal.plugin.id} · ${removal.plugin.version} · updated ${formatUpdated(removal.plugin.updated)}${isSelf ? ' · this plugin, kept unless you tick it' : ''}`)
 							.setClass('vault-transfer-plugin-remove');
 					},
 					true,
